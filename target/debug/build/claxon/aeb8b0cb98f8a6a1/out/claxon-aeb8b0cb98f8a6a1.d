@@ -1,0 +1,11 @@
+C:\Users\Richard\VS Code Projects\MusicWorkshop\target\debug\build\claxon/aeb8b0cb98f8a6a1\out\claxon-aeb8b0cb98f8a6a1.d: C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\lib.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\crc.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\error.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\frame.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\input.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\metadata.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\subframe.rs
+
+C:\Users\Richard\VS Code Projects\MusicWorkshop\target\debug\build\claxon/aeb8b0cb98f8a6a1\out\libclaxon-aeb8b0cb98f8a6a1.rmeta: C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\lib.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\crc.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\error.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\frame.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\input.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\metadata.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\subframe.rs
+
+C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\lib.rs:
+C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\crc.rs:
+C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\error.rs:
+C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\frame.rs:
+C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\input.rs:
+C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\metadata.rs:
+C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\claxon-0.4.3\src\subframe.rs:

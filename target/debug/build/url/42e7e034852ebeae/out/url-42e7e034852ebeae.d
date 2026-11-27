@@ -1,0 +1,11 @@
+C:\Users\Richard\VS Code Projects\MusicWorkshop\target\debug\build\url/42e7e034852ebeae\out\url-42e7e034852ebeae.d: C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\lib.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\host.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\origin.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\parser.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\path_segments.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\slicing.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\quirks.rs
+
+C:\Users\Richard\VS Code Projects\MusicWorkshop\target\debug\build\url/42e7e034852ebeae\out\liburl-42e7e034852ebeae.rmeta: C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\lib.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\host.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\origin.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\parser.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\path_segments.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\slicing.rs C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\quirks.rs
+
+C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\lib.rs:
+C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\host.rs:
+C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\origin.rs:
+C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\parser.rs:
+C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\path_segments.rs:
+C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\slicing.rs:
+C:\Users\Richard\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\url-2.5.9\src\quirks.rs:
