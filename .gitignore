@@ -1,0 +1,21 @@
+# Build directories
+/target/
+/out/
+
+# Rust cargo cache
+/.cargo-lock
+/cargo.lock
+
+# IDE specific files
+*.swp
+*.swo
+.DS_Store
+.idea/
+.vscode/
+
+# OS generated files
+Thumbs.db
+Desktop.ini
+
+# Log files
+*.log

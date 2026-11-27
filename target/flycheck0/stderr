@@ -1,4 +1,0 @@
-    Checking musicworkshop v0.1.0 (C:\Users\Richard\VS Code Projects\MusicWorkshop)
-error: could not compile `musicworkshop` (bin "musicworkshop") due to 37 previous errors
-warning: build failed, waiting for other jobs to finish...
-error: could not compile `musicworkshop` (bin "musicworkshop" test) due to 37 previous errors
