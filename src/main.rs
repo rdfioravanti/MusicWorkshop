@@ -313,7 +313,7 @@ impl App {
     // ------------------------------------------------------------- keyboard ---
 
     fn handle_keys(&mut self, ctx: &Context) {
-        if ctx.input(|i| i.focused_text_edit_id().is_some()) {
+        if !ctx.memory(|m| m.has_focus()) {
             return; // don't hijack typing in text fields
         }
         let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
@@ -470,12 +470,17 @@ impl App {
 
             // Add chord progression generation button
             if ui.button("Chord Progression").clicked() {
-                self.generate_chord_progression();
+                generate_chord_progression(&mut self.project);
             }
 
             // Add drum pattern generation button
             if ui.button("Drum Pattern").clicked() {
-                self.generate_drum_pattern();
+                generate_drum_pattern(&mut self.project);
+            }
+
+            // Add drum pattern generation button
+            if ui.button("Drum Pattern").clicked() {
+                generate_drum_pattern(&mut self.project);
             }
 
             if ui.button("Save…").clicked() {
@@ -746,76 +751,6 @@ impl App {
 fn add_at_cursor(project: &mut Project, track_idx: usize, m: usize, s: usize, pitch: u8) {
     if let Some(t) = project.tracks.get_mut(track_idx) {
         t.add_note(m, s, pitch, PLACE_VELOCITY);
-    }
-}
-
-/// Helper function to create a basic chord progression
-fn generate_chord_progression(project: &mut Project) {
-    // Get piano track if it exists
-    let piano_track_idx = project.tracks.iter().position(|t| t.instrument == InstrumentKind::GrandPiano);
-
-    if let Some(track_index) = piano_track_idx {
-        let track = &mut project.tracks[track_index];
-
-        // Clear existing notes in first few measures
-        let num_measures_to_clear = 4;
-        for measure in 0..num_measures_to_clear.min(project.measures.len()) {
-            track.notes.retain(|note| note.measure != measure);
-        }
-
-        // Create simple C major progression (C - Am - F - G)
-        let root_notes = [60, 69, 53, 55]; // C, A, F, G in MIDI numbers
-
-        for (measure, &root_note) in root_notes.iter().enumerate() {
-            if measure >= project.measures.len() { break; }
-
-            // Add bass note on beat 1 of each measure
-            track.add_note(measure, 0, root_note - 12, 0.8);   // Bass note one octave below
-
-            // Add chord notes
-            track.add_note(measure, 0, root_note + 0, 0.7);     // Root
-            track.add_note(measure, 4, root_note + 4, 0.7);     // Third
-            track.add_note(measure, 8, root_note + 7, 0.7);     // Fifth
-
-            // Add some arpeggiated notes to make it more interesting
-            track.add_note(measure, 12, root_note + 12, 0.6);   // Octave
-        }
-    }
-}
-
-/// Generate a drum pattern based on current tempo and time signature
-fn generate_drum_pattern(project: &mut Project) {
-    // Get drums track if it exists
-    let drums_track_idx = project.tracks.iter().position(|t| t.instrument == InstrumentKind::DrumKit);
-
-    if let Some(track_index) = drums_track_idx {
-        let track = &mut project.tracks[track_index];
-
-        // Clear existing drum patterns in all measures
-        for measure in 0..project.measures.len() {
-            track.notes.retain(|note| note.measure != measure);
-        }
-
-        // Simple rock-style drum pattern (kick snare kick snare)
-        for i in 0..project.measures.len() {
-            // Kick on beats 1 and 3 of each measure
-            track.add_note(i, 0, 36, 1.0);   // Kick
-            track.add_note(i, 8, 36, 1.0);   // Kick
-
-            // Snare on beat 2 and 4
-            track.add_note(i, 4, 38, 0.9);   // Snare
-            track.add_note(i, 12, 38, 0.9);  // Snare
-
-            // Hi-hat on every eighth note
-            for step in (0..=15).step_by(2) {
-                track.add_note(i, step, 42, 0.5);
-            }
-
-            // Add some variation - open hi-hats at the end of measures
-            if i % 2 == 0 {  // Every other measure
-                track.add_note(i, 14, 46, 0.7);
-            }
-        }
     }
 }
 

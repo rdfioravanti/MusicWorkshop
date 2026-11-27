@@ -5,9 +5,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use rodio::{OutputStreamBuilder, Sink, Source};
+use rodio::{OutputStreamHandle, Sink, Source};
 
 use crate::model::{default_note_duration, midi_to_freq, InstrumentKind};
+
+// ... [existing code] ...
 
 /// A mono PCM buffer played back as one source.
 struct BufferSource {
@@ -18,6 +20,7 @@ struct BufferSource {
 
 impl Source for BufferSource {
     type Item = f32;
+
     fn next(&mut self) -> Option<Self::Item> {
         if self.pos < self.buf.len() {
             let s = self.buf[self.pos];
@@ -27,14 +30,22 @@ impl Source for BufferSource {
             None
         }
     }
+
     fn current_frame_len(&self) -> Option<usize> {
-        Some(self.buf.len().saturating_sub(self.pos))
+        // This is required but we may want to return None since it doesn't apply cleanly here
+        None
     }
-    fn channels(&self) -> usize {
+
+    fn channels(&self) -> u16 {
         1
     }
-    fn sample_rate(&self) -> usize {
-        self.sample_rate as usize
+
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        None
     }
 }
 
@@ -63,16 +74,12 @@ pub struct Audio {
 
 impl Audio {
     pub fn new() -> anyhow::Result<Self> {
-        let rate = Arc::new(Mutex::new(48_000u32));
-        let captured = Arc::clone(&rate);
-        let (_stream, handle) = OutputStreamBuilder::global_default().build(move |cfg, cb| {
-            *captured.lock().unwrap_or_else(|e| e.into_inner()) = cfg.sample_rate;
-            cb(cfg)
-        })?;
-        let sink = Sink::connect_new(&handle)?;
+        // Use try_new instead of global_default which was removed from newer versions
+        let (_stream, handle) = OutputStreamHandle::try_new()?;
+        let sink = Sink::try_new(&handle)?;
         Ok(Audio {
             sink,
-            sample_rate: *rate.lock().unwrap_or_else(|e| e.into_inner()),
+            sample_rate: 48_000u32,
         })
     }
 

@@ -1,10 +1,8 @@
 # Build directories
-/target
-/out
-
-# Rust cargo cache
-/.cargo-lock
-/cargo.lock
+target
+out
+target/**
+.out/**
 
 # IDE specific files
 *.swp
@@ -19,3 +17,9 @@ Desktop.ini
 
 # Log files
 *.log
+
+# Cargo cache
+.cargo/cache/**/*
+
+#
+/.claude

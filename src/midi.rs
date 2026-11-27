@@ -95,7 +95,7 @@ fn track_chunk(track_idx: usize, p: &Project) -> Vec<u8> {
         let tempo = p.tempo_of(m).max(1.0);
         // Note length: default duration for the instrument, converted to ticks.
         let dur_secs = default_note_duration(track.instrument);
-        let off_ticks = ((dur_secs * tempo / 60.0) * TPQ as f64).round() as u32;
+        let off_ticks = ((dur_secs * tempo as f64 / 60.0) * TPQ as f64).round() as u32;
         let vel = ((note.velocity * track.gain).clamp(0.0, 1.0) * 127.0).round() as u8;
         let vel = vel.clamp(1, 127);
 
