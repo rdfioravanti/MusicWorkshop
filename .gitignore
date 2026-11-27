@@ -1,6 +1,6 @@
 # Build directories
-/target/
-/out/
+/target
+/out
 
 # Rust cargo cache
 /.cargo-lock

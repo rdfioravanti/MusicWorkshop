@@ -29,30 +29,6 @@ pub fn generate_chord_progression(root_notes: &[u8], progression_type: &str) -> 
     }
 }
 
-/// Helper function for generating chord progressions
-pub fn generate_chord_progression(root_notes: &[u8], progression_type: &str) -> Vec<Vec<u8>> {
-    match progression_type {
-        "I-vi-IV-V" => vec![
-            // C - Am - F - G (common pop progression)
-            vec![root_notes[0], root_notes[0] + 4, root_notes[0] + 7],
-            vec![root_notes[1], root_notes[1] + 3, root_notes[1] + 7],
-            vec![root_notes[2], root_notes[2] + 4, root_notes[2] + 7],
-            vec![root_notes[3], root_notes[3] + 4, root_notes[3] + 7],
-        ],
-        "vi-IV-I-V" => vec![
-            // Am - F - C - G
-            vec![root_notes[1], root_notes[1] + 3, root_notes[1] + 7],
-            vec![root_notes[2], root_notes[2] + 4, root_notes[2] + 7],
-            vec![root_notes[0], root_notes[0] + 4, root_notes[0] + 7],
-            vec![root_notes[3], root_notes[3] + 4, root_notes[3] + 7],
-        ],
-        _ => {
-            // Default to a basic triad for each note in the key
-            root_notes.iter().map(|&note| vec![note, note+4, note+7]).collect()
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InstrumentKind {
     GrandPiano,
