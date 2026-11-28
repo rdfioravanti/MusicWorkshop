@@ -8,6 +8,7 @@ impl MusicWorkshopApp {
     pub(super) fn draw_note_grid(&mut self, ui: &mut egui::Ui) {
         let Some(track_idx) = (self.selected_track < self.tracks.len()).then_some(self.selected_track)
         else {
+            ui.label("No track selected. Use + Add Track on the left to add one.");
             return;
         };
 
@@ -36,24 +37,38 @@ impl MusicWorkshopApp {
                 .collect()
         };
 
-        let total_beats = self.total_beats().max(1.0);
-        let beat_width = 56.0_f32;
-        let row_height = 22.0_f32;
+        let measures = self.measure_start_beats();
+        let total_beats = measures
+            .last()
+            .map(|(_, _, end_b, _)| *end_b)
+            .unwrap_or_else(|| self.total_beats())
+            .max(1.0);
+
         let label_width = if is_drum { 128.0_f32 } else { 64.0_f32 };
         let header_h = 24.0_f32;
 
-        let grid_w = label_width + (total_beats as f32) * beat_width;
-        let grid_h = (row_entries.len().max(1) as f32) * row_height;
-
         ui.horizontal_wrapped(|ui| {
             ui.heading("Note Grid");
+            ui.label(format!("Zoom: {:.0}%", self.grid_h_zoom * 100.0));
+            if ui.small_button("Reset Zoom").clicked() {
+                self.grid_h_zoom = 1.0;
+            }
             ui.label(
-                "Click cell to add (P toggles placing) • Drag note edges to resize • Click/right-click non-note to deselect • Right-click note, drum row, or measure",
+                "Scroll to zoom horizontally • Click cell to add (P toggles placing) • Drag note edges to resize • Right-click note, drum row, or measure",
             );
         });
 
-        let measures = self.measure_start_beats();
-        let step_beats = 1.0 / self.step_divisions as f64;
+        let avail = ui.available_size();
+        let scroll_view_h = avail.y.max(80.0);
+        let row_count = row_entries.len().max(1) as f32;
+        let row_height = ((scroll_view_h - header_h) / row_count).max(20.0);
+        let beat_width = (56.0_f32 * self.grid_h_zoom).clamp(24.0, 220.0);
+
+        let grid_w = label_width + (total_beats as f32) * beat_width;
+        let grid_h = row_count * row_height;
+
+        let step_divisions = self.step_divisions.max(1);
+        let step_beats = 1.0 / step_divisions as f64;
         let new_note_beats = self.note_size.beats();
         let new_note_vel = self.default_velocity;
         let snap_enabled = self.snap_to_grid;
@@ -61,12 +76,14 @@ impl MusicWorkshopApp {
 
         let mut clicked_measure: Option<usize> = None;
         let mut pending_measure_action: Option<(usize, i8)> = None;
+        let mut zoom_delta_y: f32 = 0.0;
 
-        egui::ScrollArea::both()
+        let scroll_resp = egui::ScrollArea::both()
             .auto_shrink([false, false])
+            .max_height(scroll_view_h)
             .show(ui, |ui| {
                 let (outer_rect, response) = ui.allocate_exact_size(
-                    Vec2::new(grid_w, grid_h + header_h),
+                    Vec2::new(grid_w, (grid_h + header_h).max(scroll_view_h)),
                     Sense::click_and_drag(),
                 );
 
@@ -74,6 +91,15 @@ impl MusicWorkshopApp {
                     Pos2::new(outer_rect.left() + label_width, outer_rect.top() + header_h),
                     Vec2::new((total_beats as f32) * beat_width, grid_h),
                 );
+
+                if response.hovered() {
+                    ui.ctx().input(|i| {
+                        let dy = i.smooth_scroll_delta.y;
+                        if dy.abs() > 0.01 {
+                            zoom_delta_y = dy;
+                        }
+                    });
+                }
 
                 let note_row_idx = |note: &NoteEvent| -> Option<usize> {
                     row_entries.iter().position(|(p, _, _)| *p == note.pitch)
@@ -87,7 +113,7 @@ impl MusicWorkshopApp {
                         let y0 = grid_rect.top() + r_idx as f32 * row_height + 2.0;
                         let n_rect = Rect::from_min_size(
                             Pos2::new(x0, y0),
-                            Vec2::new(w, row_height - 4.0),
+                            Vec2::new(w, (row_height - 4.0).max(10.0)),
                         );
                         note_rects.push((n_idx, n_rect));
                     }
@@ -187,17 +213,18 @@ impl MusicWorkshopApp {
 
                 if response.secondary_clicked() {
                     if let Some(pos) = response.interact_pointer_pos() {
+                        let mut found_m = None;
+                        for &(m_idx, start_b, end_b, _) in &measures {
+                            let x0 = grid_rect.left() + (start_b as f32) * beat_width;
+                            let x1 = grid_rect.left() + (end_b as f32) * beat_width;
+                            if pos.x >= x0 && pos.x <= x1 {
+                                found_m = Some(m_idx);
+                                break;
+                            }
+                        }
+
                         if pos.y >= outer_rect.top() && pos.y <= outer_rect.top() + header_h {
                             self.selected_note = None;
-                            let mut found_m = None;
-                            for &(m_idx, start_b, end_b, _) in &measures {
-                                let x0 = grid_rect.left() + (start_b as f32) * beat_width;
-                                let x1 = grid_rect.left() + (end_b as f32) * beat_width;
-                                if pos.x >= x0 && pos.x <= x1 {
-                                    found_m = Some(m_idx);
-                                    break;
-                                }
-                            }
                             self.grid_context_target = match found_m {
                                 Some(m_idx) => {
                                     self.selected_measure = m_idx;
@@ -222,9 +249,17 @@ impl MusicWorkshopApp {
                                         track_idx,
                                         channel_idx: *c_idx,
                                     };
+                                } else if let Some(m_idx) = found_m {
+                                    self.selected_measure = m_idx;
+                                    self.grid_context_target =
+                                        GridContextTarget::Measure { measure_idx: m_idx };
                                 } else {
                                     self.grid_context_target = GridContextTarget::None;
                                 }
+                            } else if let Some(m_idx) = found_m {
+                                self.selected_measure = m_idx;
+                                self.grid_context_target =
+                                    GridContextTarget::Measure { measure_idx: m_idx };
                             } else {
                                 self.grid_context_target = GridContextTarget::None;
                             }
@@ -284,7 +319,22 @@ impl MusicWorkshopApp {
                         }
                     }
                     GridContextTarget::None => {
-                        ui.close_menu();
+                        let m_idx = self
+                            .selected_measure
+                            .min(self.measure_sigs.len().saturating_sub(1));
+                        ui.label(format!("Measure {}", m_idx + 1));
+                        if ui.button("Insert Measure Left").clicked() {
+                            pending_measure_action = Some((m_idx, -1));
+                            ui.close_menu();
+                        }
+                        if ui.button("Insert Measure Right").clicked() {
+                            pending_measure_action = Some((m_idx, 1));
+                            ui.close_menu();
+                        }
+                        if self.measure_sigs.len() > 1 && ui.button("Delete Measure").clicked() {
+                            pending_measure_action = Some((m_idx, 0));
+                            ui.close_menu();
+                        }
                     }
                 });
 
@@ -347,29 +397,7 @@ impl MusicWorkshopApp {
 
                 let painter = ui.painter();
 
-                for (m_idx, start_b, end_b, ts) in &measures {
-                    let x0 = grid_rect.left() + (*start_b as f32) * beat_width;
-                    let x1 = grid_rect.left() + (*end_b as f32) * beat_width;
-                    let m_rect = Rect::from_min_max(
-                        Pos2::new(x0, outer_rect.top()),
-                        Pos2::new(x1, outer_rect.top() + header_h),
-                    );
-                    let bg = if *m_idx == self.selected_measure {
-                        Color32::from_rgb(55, 85, 130)
-                    } else {
-                        Color32::from_gray(42)
-                    };
-                    painter.rect_filled(m_rect, 2.0, bg);
-                    painter.rect_stroke(m_rect, 0.0, Stroke::new(1.0_f32, Color32::from_gray(80)));
-                    painter.text(
-                        m_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        format!("M{} ({}/{})", m_idx + 1, ts.numerator, ts.denominator),
-                        egui::FontId::proportional(11.0),
-                        Color32::WHITE,
-                    );
-                }
-
+                // Pitch/drum row labels and backgrounds
                 for (r_idx, (_pitch, _c_idx, row_label)) in row_entries.iter().enumerate() {
                     let y0 = grid_rect.top() + r_idx as f32 * row_height;
                     let label_rect = Rect::from_min_size(
@@ -404,30 +432,69 @@ impl MusicWorkshopApp {
                     painter.rect_stroke(row_rect, 0.0, Stroke::new(0.5_f32, Color32::from_gray(50)));
                 }
 
-                let total_steps = (total_beats / step_beats).round() as usize;
-                for s in 0..=total_steps {
-                    let b = s as f64 * step_beats;
-                    let x = grid_rect.left() + (b as f32) * beat_width;
-                    let is_beat = (b.fract()).abs() < 1e-6;
-                    let stroke = if is_beat {
-                        Stroke::new(1.0_f32, Color32::from_gray(85))
-                    } else {
-                        Stroke::new(0.5_f32, Color32::from_gray(48))
-                    };
-                    painter.line_segment(
-                        [Pos2::new(x, grid_rect.top()), Pos2::new(x, grid_rect.bottom())],
-                        stroke,
-                    );
-                }
+                // Measure headers & per-measure subdivisions tied to each measure's width and time signature
+                for (m_idx, start_b, end_b, ts) in &measures {
+                    let x0 = grid_rect.left() + (*start_b as f32) * beat_width;
+                    let x1 = grid_rect.left() + (*end_b as f32) * beat_width;
+                    let m_w = (x1 - x0).max(0.0);
 
-                for (_, start_b, _, _) in &measures {
-                    let x = grid_rect.left() + (*start_b as f32) * beat_width;
+                    let m_rect = Rect::from_min_max(
+                        Pos2::new(x0, outer_rect.top()),
+                        Pos2::new(x1, outer_rect.top() + header_h),
+                    );
+                    let bg = if *m_idx == self.selected_measure {
+                        Color32::from_rgb(55, 85, 130)
+                    } else {
+                        Color32::from_gray(42)
+                    };
+                    painter.rect_filled(m_rect, 2.0, bg);
+                    painter.rect_stroke(m_rect, 0.0, Stroke::new(1.0_f32, Color32::from_gray(80)));
+                    painter.text(
+                        m_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        format!("M{} ({}/{})", m_idx + 1, ts.numerator, ts.denominator),
+                        egui::FontId::proportional(11.0),
+                        Color32::WHITE,
+                    );
+
+                    // Subdivide this measure into ts.numerator beats * step_divisions steps across its own width
+                    let beats_in_m = ts.numerator.max(1) as f32;
+                    let sub_per_beat = step_divisions.max(1) as f32;
+                    let total_m_steps = (beats_in_m * sub_per_beat).round().max(1.0) as usize;
+                    let step_px = m_w / total_m_steps as f32;
+
+                    for step_i in 0..total_m_steps {
+                        let lx = x0 + (step_i as f32) * step_px;
+                        let is_beat_line = (step_i % (step_divisions.max(1))) == 0;
+                        let stroke = if is_beat_line {
+                            Stroke::new(1.0_f32, Color32::from_gray(90))
+                        } else {
+                            Stroke::new(0.5_f32, Color32::from_gray(48))
+                        };
+                        painter.line_segment(
+                            [Pos2::new(lx, grid_rect.top()), Pos2::new(lx, grid_rect.bottom())],
+                            stroke,
+                        );
+                    }
+
+                    // Measure left boundary bar
                     painter.line_segment(
-                        [Pos2::new(x, grid_rect.top()), Pos2::new(x, grid_rect.bottom())],
+                        [Pos2::new(x0, grid_rect.top()), Pos2::new(x0, grid_rect.bottom())],
                         Stroke::new(2.0_f32, Color32::from_rgb(130, 175, 240)),
                     );
                 }
 
+                // Right boundary bar at end of last measure
+                let end_all_x = grid_rect.left() + (total_beats as f32) * beat_width;
+                painter.line_segment(
+                    [
+                        Pos2::new(end_all_x, grid_rect.top()),
+                        Pos2::new(end_all_x, grid_rect.bottom()),
+                    ],
+                    Stroke::new(2.0_f32, Color32::from_rgb(130, 175, 240)),
+                );
+
+                // Notes
                 for (n_idx, note) in self.tracks[track_idx].notes.iter().enumerate() {
                     if let Some(r_idx) = note_row_idx(note) {
                         let x0 = grid_rect.left() + (note.start_beat as f32) * beat_width;
@@ -435,7 +502,7 @@ impl MusicWorkshopApp {
                         let y0 = grid_rect.top() + r_idx as f32 * row_height + 2.0;
                         let n_rect = Rect::from_min_size(
                             Pos2::new(x0, y0),
-                            Vec2::new(w, row_height - 4.0),
+                            Vec2::new(w, (row_height - 4.0).max(10.0)),
                         );
                         let is_selected = self.selected_note == Some((track_idx, n_idx));
                         let vel_shade =
@@ -476,6 +543,13 @@ impl MusicWorkshopApp {
                     Stroke::new(2.0_f32, Color32::from_rgb(240, 100, 90)),
                 );
             });
+
+        let _ = scroll_resp;
+
+        if zoom_delta_y.abs() > 0.01 {
+            let factor = (zoom_delta_y * 0.002).exp();
+            self.grid_h_zoom = (self.grid_h_zoom * factor).clamp(0.45, 3.5);
+        }
 
         if let Some(m_idx) = clicked_measure {
             self.selected_measure = m_idx;

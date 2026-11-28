@@ -1,8 +1,53 @@
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 
 use crate::music::{note_name, DrumChannel, DrumPadKind, NoteEvent, VoiceKind};
 
 use super::{CurveHandle, MusicWorkshopApp};
+
+fn is_accidental(pitch: u8) -> bool {
+    matches!(pitch % 12, 1 | 3 | 6 | 8 | 10)
+}
+
+fn keyboard_shortcut_for_pitch(pitch: u8) -> Option<&'static str> {
+    match pitch {
+        60 => Some("A"),
+        61 => Some("W"),
+        62 => Some("S"),
+        63 => Some("E"),
+        64 => Some("D"),
+        65 => Some("F"),
+        66 => Some("T"),
+        67 => Some("G"),
+        68 => Some("Y"),
+        69 => Some("H"),
+        70 => Some("U"),
+        71 => Some("J"),
+        72 => Some("K"),
+        _ => None,
+    }
+}
+
+fn point_in_polygon(pt: Pos2, poly: &[Pos2]) -> bool {
+    if poly.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let xi = poly[i].x;
+        let yi = poly[i].y;
+        let xj = poly[j].x;
+        let yj = poly[j].y;
+
+        let intersect = ((yi > pt.y) != (yj > pt.y))
+            && (pt.x < (xj - xi) * (pt.y - yi) / ((yj - yi).abs().max(1e-5)) + xi);
+        if intersect {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
 
 impl MusicWorkshopApp {
     pub(super) fn draw_drum_channel_context_menu(
@@ -91,8 +136,9 @@ impl MusicWorkshopApp {
         let mut fade_out = note.fade_out;
         let fade_curve = note.fade_curve;
 
-        let graph_size = Vec2::new(200.0, 72.0);
-        let (rect, resp) = ui.allocate_exact_size(graph_size, Sense::click_and_drag());
+        let pane_w = ui.available_width().max(90.0);
+        let graph_h = ui.available_height().clamp(40.0, 62.0);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(pane_w, graph_h), Sense::click_and_drag());
 
         let in_handle_pos = Pos2::new(
             rect.left() + (fade_in * 2.0).clamp(0.0, 1.0) * rect.width(),
@@ -174,29 +220,32 @@ impl MusicWorkshopApp {
         let handle_in_x = rect.left() + (fade_in / 0.45).clamp(0.0, 1.0) * (rect.width() * 0.5);
         let handle_out_x = rect.right() - (fade_out / 0.45).clamp(0.0, 1.0) * (rect.width() * 0.5);
         painter.circle_filled(
-            Pos2::new(handle_in_x, rect.top() + 10.0),
-            5.0,
+            Pos2::new(handle_in_x, rect.top() + 9.0),
+            4.5,
             Color32::from_rgb(130, 185, 250),
         );
         painter.circle_filled(
-            Pos2::new(handle_out_x, rect.top() + 10.0),
-            5.0,
+            Pos2::new(handle_out_x, rect.top() + 9.0),
+            4.5,
             Color32::from_rgb(245, 165, 95),
         );
 
         let mut fade_curve_mut = fade_curve;
-        ui.vertical(|ui| {
-            ui.label("Fade In / Out Curve");
-            ui.horizontal(|ui| {
-                ui.label("In:");
-                ui.add(egui::Slider::new(&mut fade_in, 0.0..=0.45).show_value(false));
-                ui.label("Out:");
-                ui.add(egui::Slider::new(&mut fade_out, 0.0..=0.45).show_value(false));
-            });
-            ui.horizontal(|ui| {
-                ui.label("Curve:");
-                ui.add(egui::Slider::new(&mut fade_curve_mut, 0.3..=2.5));
-            });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("In:");
+            ui.add(
+                egui::Slider::new(&mut fade_in, 0.0..=0.45)
+                    .show_value(false)
+                    .custom_formatter(|_, _| String::new()),
+            );
+            ui.label("Out:");
+            ui.add(
+                egui::Slider::new(&mut fade_out, 0.0..=0.45)
+                    .show_value(false)
+                    .custom_formatter(|_, _| String::new()),
+            );
+            ui.label("Curve:");
+            ui.add(egui::DragValue::new(&mut fade_curve_mut).range(0.3..=2.5).speed(0.05));
         });
 
         if let Some(target) = self
@@ -210,6 +259,171 @@ impl MusicWorkshopApp {
         }
     }
 
+    fn draw_shaped_piano_keyboard(
+        &mut self,
+        ui: &mut egui::Ui,
+        voice: VoiceKind,
+        pitches: &[u8],
+    ) {
+        let avail = ui.available_size();
+        let kb_w = avail.x.max(90.0);
+        let kb_h = avail.y.max(34.0);
+
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(kb_w, kb_h), Sense::click_and_drag());
+
+        let white_pitches: Vec<u8> = pitches
+            .iter()
+            .copied()
+            .filter(|p| !is_accidental(*p))
+            .collect();
+        let white_count = white_pitches.len().max(1);
+        let white_w = kb_w / white_count as f32;
+        let split_y = rect.top() + kb_h * 0.62;
+        let black_w = (white_w * 0.58).max(8.0);
+        let half_black = black_w * 0.5;
+
+        let mut black_keys: Vec<(u8, Rect)> = Vec::new();
+        let mut white_keys: Vec<(u8, Vec<Pos2>, Rect)> = Vec::new();
+
+        for (w_idx, &pitch) in white_pitches.iter().enumerate() {
+            let x0 = rect.left() + w_idx as f32 * white_w;
+            let x1 = x0 + white_w;
+
+            let has_left_black = if w_idx > 0 {
+                let prev_w = white_pitches[w_idx - 1];
+                let candidate = prev_w.saturating_add(1);
+                pitches.contains(&candidate) && is_accidental(candidate)
+            } else {
+                false
+            };
+
+            let has_right_black = {
+                let candidate = pitch.saturating_add(1);
+                pitches.contains(&candidate) && is_accidental(candidate) && (w_idx + 1 < white_count)
+            };
+
+            let top_left = if has_left_black { x0 + half_black } else { x0 };
+            let top_right = if has_right_black {
+                x1 - half_black
+            } else {
+                x1
+            };
+
+            let mut poly = Vec::new();
+            if has_left_black {
+                poly.push(Pos2::new(top_left, rect.top()));
+                poly.push(Pos2::new(top_left, split_y));
+                poly.push(Pos2::new(x0, split_y));
+            } else {
+                poly.push(Pos2::new(x0, rect.top()));
+            }
+
+            poly.push(Pos2::new(x0, rect.bottom()));
+            poly.push(Pos2::new(x1, rect.bottom()));
+
+            if has_right_black {
+                poly.push(Pos2::new(x1, split_y));
+                poly.push(Pos2::new(top_right, split_y));
+                poly.push(Pos2::new(top_right, rect.top()));
+            } else {
+                poly.push(Pos2::new(x1, rect.top()));
+            }
+
+            let label_rect = Rect::from_min_max(
+                Pos2::new(
+                    x0,
+                    if has_left_black || has_right_black {
+                        split_y
+                    } else {
+                        rect.top()
+                    },
+                ),
+                Pos2::new(x1, rect.bottom()),
+            );
+
+            white_keys.push((pitch, poly, label_rect));
+
+            if has_right_black {
+                let sharp_pitch = pitch.saturating_add(1);
+                let b_rect = Rect::from_min_max(
+                    Pos2::new(x1 - half_black, rect.top()),
+                    Pos2::new(x1 + half_black, split_y),
+                );
+                black_keys.push((sharp_pitch, b_rect));
+            }
+        }
+
+        let hit_pitch = |pos: Pos2| -> Option<u8> {
+            for &(p, b_rect) in &black_keys {
+                if b_rect.contains(pos) {
+                    return Some(p);
+                }
+            }
+            for (p, poly, _) in &white_keys {
+                if point_in_polygon(pos, poly) {
+                    return Some(*p);
+                }
+            }
+            None
+        };
+
+        if resp.clicked() || resp.drag_started() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if let Some(pitch) = hit_pitch(pos) {
+                    self.trigger_live_note_on(voice, DrumPadKind::Kick, pitch);
+                }
+            }
+        }
+        if resp.drag_stopped() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if let Some(pitch) = hit_pitch(pos) {
+                    self.trigger_live_note_off(voice, pitch);
+                }
+            }
+        }
+
+        let painter = ui.painter();
+
+        for (pitch, poly, label_rect) in &white_keys {
+            painter.add(Shape::convex_polygon(
+                poly.clone(),
+                Color32::from_gray(238),
+                Stroke::new(1.0_f32, Color32::from_gray(45)),
+            ));
+            let text = if let Some(k) = keyboard_shortcut_for_pitch(*pitch) {
+                format!("{}\n[{k}]", note_name(*pitch))
+            } else {
+                note_name(*pitch)
+            };
+            painter.text(
+                Pos2::new(label_rect.center().x, rect.bottom() - 14.0),
+                egui::Align2::CENTER_CENTER,
+                text,
+                egui::FontId::proportional(10.0),
+                Color32::from_gray(25),
+            );
+        }
+
+        for (pitch, b_rect) in &black_keys {
+            painter.rect_filled(*b_rect, 2.0, Color32::from_gray(28));
+            painter.rect_stroke(*b_rect, 2.0, Stroke::new(1.0_f32, Color32::BLACK));
+            if b_rect.height() >= 22.0 {
+                let text = if let Some(k) = keyboard_shortcut_for_pitch(*pitch) {
+                    format!("{}\n[{k}]", note_name(*pitch))
+                } else {
+                    note_name(*pitch)
+                };
+                painter.text(
+                    b_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    egui::FontId::proportional(8.5),
+                    Color32::from_gray(230),
+                );
+            }
+        }
+    }
+
     pub(super) fn draw_live_player(&mut self, ui: &mut egui::Ui) {
         let Some(track_idx) = (self.selected_track < self.tracks.len()).then_some(self.selected_track)
         else {
@@ -218,158 +432,151 @@ impl MusicWorkshopApp {
         let voice = self.tracks[track_idx].voice;
         let track_name = self.tracks[track_idx].name.clone();
 
-        ui.horizontal_wrapped(|ui| {
-            ui.vertical(|ui| {
-                ui.heading(format!("Live Player — {track_name}"));
+        let total_w = ui.available_width().max(180.0);
+        let total_h = ui.available_height().max(44.0);
+        let gap_w = 12.0;
+        let half_w = ((total_w - gap_w) * 0.5).max(90.0);
 
-                if voice.is_drum() {
-                    ui.label("Click pad to play • Right-click pad to add/remove channels");
-                    ui.horizontal_wrapped(|ui| {
-                        let channels_snapshot = self.tracks[track_idx].drum_channels.clone();
-
-                        for (c_idx, ch) in channels_snapshot.iter().enumerate() {
-                            ui.group(|ui| {
-                                let pad_resp = ui.button(&ch.name);
-                                if pad_resp.clicked() {
-                                    self.trigger_live_note_on(
-                                        VoiceKind::Drum,
-                                        ch.kind,
-                                        ch.pitch,
-                                    );
-                                }
-                                pad_resp.context_menu(|ui| {
-                                    self.draw_drum_channel_context_menu(ui, track_idx, Some(c_idx));
-                                });
-
-                                if let Some(m_ch) =
-                                    self.tracks[track_idx].drum_channels.get_mut(c_idx)
-                                {
-                                    ui.horizontal(|ui| {
-                                        ui.label("Pitch:");
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut m_ch.pitch)
-                                                    .range(0..=127)
-                                                    .custom_formatter(|v, _| {
-                                                        let p = v.round().clamp(0.0, 127.0) as u8;
-                                                        format!("{} ({p})", note_name(p))
-                                                    })
-                                                    .custom_parser(|s| {
-                                                        s.trim().parse::<u8>().ok().map(|p| p as f64)
-                                                    }),
-                                            )
-                                            .changed()
-                                        {
-                                            m_ch.name = format!(
-                                                "{} ({})",
-                                                m_ch.kind.label(),
-                                                note_name(m_ch.pitch)
-                                            );
-                                        }
-                                    });
-                                }
-                            });
+        ui.horizontal(|ui| {
+            // Left half: Live Player
+            ui.allocate_ui_with_layout(
+                Vec2::new(half_w, total_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_max_width(half_w);
+                    ui.horizontal(|ui| {
+                        ui.heading(format!("Live Player — {track_name}"));
+                        if voice.is_drum() {
+                            ui.small("Click pad • Right-click to edit");
                         }
                     });
-                } else {
-                    ui.label("Click keys or use A-K (white) and W,E,T,Y,U (sharps):");
-                    let key_w = 30.0;
-                    let key_h = 68.0;
-                    let pitches: Vec<u8> = (60..=72).collect();
-                    let desired = Vec2::new(pitches.len() as f32 * key_w, key_h);
-                    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click_and_drag());
 
-                    if resp.clicked() || resp.drag_started() {
-                        if let Some(pos) = resp.interact_pointer_pos() {
-                            let idx = ((pos.x - rect.left()) / key_w).floor() as usize;
-                            if let Some(&pitch) = pitches.get(idx) {
-                                self.trigger_live_note_on(voice, DrumPadKind::Kick, pitch);
-                            }
-                        }
-                    }
-                    if resp.drag_stopped() {
-                        if let Some(pos) = resp.interact_pointer_pos() {
-                            let idx = ((pos.x - rect.left()) / key_w).floor() as usize;
-                            if let Some(&pitch) = pitches.get(idx) {
-                                self.trigger_live_note_off(voice, pitch);
-                            }
-                        }
-                    }
+                    if voice.is_drum() {
+                        egui::ScrollArea::both()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    let channels_snapshot =
+                                        self.tracks[track_idx].drum_channels.clone();
 
-                    let painter = ui.painter();
-                    for (i, &pitch) in pitches.iter().enumerate() {
-                        let x0 = rect.left() + i as f32 * key_w;
-                        let k_rect = Rect::from_min_size(
-                            Pos2::new(x0, rect.top()),
-                            Vec2::new(key_w - 2.0, key_h),
-                        );
-                        let is_sharp = matches!(pitch % 12, 1 | 3 | 6 | 8 | 10);
-                        let fill = if is_sharp {
-                            Color32::from_gray(45)
-                        } else {
-                            Color32::from_gray(235)
-                        };
-                        let text_color = if is_sharp {
-                            Color32::WHITE
-                        } else {
-                            Color32::BLACK
-                        };
-                        painter.rect_filled(k_rect, 4.0, fill);
-                        painter.rect_stroke(k_rect, 4.0, Stroke::new(1.0_f32, Color32::BLACK));
-                        painter.text(
-                            k_rect.center_bottom() - Vec2::new(0.0, 11.0),
-                            egui::Align2::CENTER_CENTER,
-                            note_name(pitch),
-                            egui::FontId::proportional(10.0),
-                            text_color,
-                        );
+                                    for (c_idx, ch) in channels_snapshot.iter().enumerate() {
+                                        ui.group(|ui| {
+                                            let pad_resp = ui.button(&ch.name);
+                                            if pad_resp.clicked() {
+                                                self.trigger_live_note_on(
+                                                    VoiceKind::Drum,
+                                                    ch.kind,
+                                                    ch.pitch,
+                                                );
+                                            }
+                                            pad_resp.context_menu(|ui| {
+                                                self.draw_drum_channel_context_menu(
+                                                    ui,
+                                                    track_idx,
+                                                    Some(c_idx),
+                                                );
+                                            });
+
+                                            if let Some(m_ch) =
+                                                self.tracks[track_idx].drum_channels.get_mut(c_idx)
+                                            {
+                                                ui.horizontal(|ui| {
+                                                    ui.label("Pitch:");
+                                                    if ui
+                                                        .add(
+                                                            egui::DragValue::new(&mut m_ch.pitch)
+                                                                .range(0..=127)
+                                                                .custom_formatter(|v, _| {
+                                                                    let p = v
+                                                                        .round()
+                                                                        .clamp(0.0, 127.0)
+                                                                        as u8;
+                                                                    format!("{} ({p})", note_name(p))
+                                                                })
+                                                                .custom_parser(|s| {
+                                                                    s.trim()
+                                                                        .parse::<u8>()
+                                                                        .ok()
+                                                                        .map(|p| p as f64)
+                                                                }),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        m_ch.name = format!(
+                                                            "{} ({})",
+                                                            m_ch.kind.label(),
+                                                            note_name(m_ch.pitch)
+                                                        );
+                                                    }
+                                                });
+                                            }
+                                        });
+                                    }
+                                });
+                            });
+                    } else {
+                        let pitches: Vec<u8> = (60..=72).collect();
+                        self.draw_shaped_piano_keyboard(ui, voice, &pitches);
                     }
-                }
-            });
+                },
+            );
 
             ui.separator();
 
-            if let Some((t_idx, n_idx)) = self.selected_note {
-                if let Some(note) = self.tracks.get(t_idx).and_then(|t| t.notes.get(n_idx)) {
-                    let mut vel = note.velocity;
-                    let mut dur = note.duration;
-                    let note_label = format!("Note Inspector — {}", note_name(note.pitch));
+            // Right half: Note Inspector & Fade Curve
+            ui.allocate_ui_with_layout(
+                Vec2::new(half_w, total_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_max_width(half_w);
 
-                    ui.vertical(|ui| {
-                        ui.heading(note_label);
-                        ui.horizontal(|ui| {
-                            ui.label("Velocity:");
-                            ui.add(egui::Slider::new(&mut vel, 0.05..=1.0));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Length (beats):");
-                            ui.add(
-                                egui::DragValue::new(&mut dur)
-                                    .range(0.05..=16.0)
-                                    .speed(0.05),
-                            );
-                            if ui.button("Delete (Del)").clicked() {
-                                self.delete_selected_note();
-                                return;
+                    if let Some((t_idx, n_idx)) = self.selected_note {
+                        if let Some(note) =
+                            self.tracks.get(t_idx).and_then(|t| t.notes.get(n_idx))
+                        {
+                            let mut vel = note.velocity;
+                            let mut dur = note.duration;
+                            let note_label = format!("Note Inspector — {}", note_name(note.pitch));
+
+                            ui.horizontal_wrapped(|ui| {
+                                ui.heading(note_label);
+                                if ui.small_button("Delete (Del)").clicked() {
+                                    self.delete_selected_note();
+                                    return;
+                                }
+                            });
+
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Vel:");
+                                ui.add(
+                                    egui::Slider::new(&mut vel, 0.05..=1.0)
+                                        .show_value(false),
+                                );
+                                ui.label("Len:");
+                                ui.add(
+                                    egui::DragValue::new(&mut dur)
+                                        .range(0.05..=16.0)
+                                        .speed(0.05),
+                                );
+                            });
+
+                            if let Some(n_mut) = self
+                                .tracks
+                                .get_mut(t_idx)
+                                .and_then(|t| t.notes.get_mut(n_idx))
+                            {
+                                n_mut.velocity = vel;
+                                n_mut.duration = dur.max(0.05);
                             }
-                        });
-                    });
 
-                    if let Some(n_mut) = self
-                        .tracks
-                        .get_mut(t_idx)
-                        .and_then(|t| t.notes.get_mut(n_idx))
-                    {
-                        n_mut.velocity = vel;
-                        n_mut.duration = dur.max(0.05);
+                            self.draw_fade_curve_graph(ui, t_idx, n_idx);
+                        }
+                    } else {
+                        ui.heading("Note Inspector");
+                        ui.label("Click a note on the grid to edit velocity and fade curve.");
                     }
-
-                    ui.separator();
-                    self.draw_fade_curve_graph(ui, t_idx, n_idx);
-                }
-            } else {
-                ui.label("Click a note on the grid to edit velocity and fade curve.");
-            }
+                },
+            );
         });
     }
 }

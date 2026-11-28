@@ -95,10 +95,12 @@ pub struct MusicWorkshopApp {
     default_velocity: f32,
     snap_to_grid: bool,
     note_placing_enabled: bool,
+    grid_h_zoom: f32,
     drag_resize: Option<DragResizeState>,
     selected_note: Option<(usize, usize)>,
     grid_context_target: GridContextTarget,
     drag_curve_handle: Option<CurveHandle>,
+    pending_delete_track: Option<usize>,
 
     tracks: Vec<Track>,
     selected_track: usize,
@@ -137,7 +139,7 @@ impl MusicWorkshopApp {
 
         let tracks = vec![
             Track {
-                name: "Lead Piano".into(),
+                name: "Piano".into(),
                 voice: VoiceKind::Piano,
                 drum_channels: Vec::new(),
                 muted: false,
@@ -150,7 +152,7 @@ impl MusicWorkshopApp {
                 ],
             },
             Track {
-                name: "Bass Synth".into(),
+                name: "Synth".into(),
                 voice: VoiceKind::Synth,
                 drum_channels: Vec::new(),
                 muted: false,
@@ -161,7 +163,7 @@ impl MusicWorkshopApp {
                 ],
             },
             Track {
-                name: "Drum Kit".into(),
+                name: "Drum".into(),
                 voice: VoiceKind::Drum,
                 drum_channels: default_drum_channels(),
                 muted: false,
@@ -190,10 +192,12 @@ impl MusicWorkshopApp {
             default_velocity: 0.85,
             snap_to_grid: true,
             note_placing_enabled: true,
+            grid_h_zoom: 1.0,
             drag_resize: None,
             selected_note: Some((0, 0)),
             grid_context_target: GridContextTarget::None,
             drag_curve_handle: None,
+            pending_delete_track: None,
             tracks,
             selected_track: 0,
             new_drum_kind: DrumPadKind::FloorTom,
@@ -209,6 +213,66 @@ impl MusicWorkshopApp {
             active_scheduled_notes: HashSet::new(),
             held_computer_pitches: HashSet::new(),
         }
+    }
+
+    fn add_track_with_voice(&mut self, voice: VoiceKind) {
+        let idx = self.tracks.len();
+        self.tracks.push(Track {
+            name: voice.label().into(),
+            voice,
+            drum_channels: if voice.is_drum() {
+                default_drum_channels()
+            } else {
+                Vec::new()
+            },
+            muted: false,
+            solo: false,
+            notes: Vec::new(),
+        });
+        self.selected_track = idx;
+        self.selected_note = None;
+        self.grid_context_target = GridContextTarget::None;
+        self.status_message = format!("Added {} track", voice.label());
+    }
+
+    fn request_delete_track(&mut self, idx: usize) {
+        if idx >= self.tracks.len() {
+            return;
+        }
+        if self.tracks[idx].notes.is_empty() {
+            self.delete_track_now(idx);
+        } else {
+            self.pending_delete_track = Some(idx);
+        }
+    }
+
+    fn delete_track_now(&mut self, idx: usize) {
+        if idx >= self.tracks.len() {
+            return;
+        }
+        let removed_name = self.tracks[idx].name.clone();
+        self.tracks.remove(idx);
+        self.active_scheduled_notes.clear();
+        self.drag_resize = None;
+        self.grid_context_target = GridContextTarget::None;
+        self.pending_delete_track = None;
+
+        if self.tracks.is_empty() {
+            self.selected_track = 0;
+            self.selected_note = None;
+        } else {
+            if self.selected_track >= self.tracks.len() {
+                self.selected_track = self.tracks.len() - 1;
+            }
+            if let Some((t_idx, n_idx)) = self.selected_note {
+                if t_idx == idx {
+                    self.selected_note = None;
+                } else if t_idx > idx {
+                    self.selected_note = Some((t_idx - 1, n_idx));
+                }
+            }
+        }
+        self.status_message = format!("Deleted {removed_name}");
     }
 
     fn drum_kind_for_pitch(&self, track_idx: usize, pitch: u8) -> DrumPadKind {
@@ -300,6 +364,20 @@ impl MusicWorkshopApp {
         self.insert_measure_after(idx.saturating_sub(1));
     }
 
+    fn shift_notes_from_beat(&mut self, from_beat: f64, delta_beats: f64) {
+        if delta_beats.abs() < 1e-9 {
+            return;
+        }
+        for track in &mut self.tracks {
+            for note in &mut track.notes {
+                if note.start_beat >= from_beat - 1e-9 {
+                    note.start_beat = (note.start_beat + delta_beats).max(0.0);
+                }
+            }
+        }
+        self.active_scheduled_notes.clear();
+    }
+
     fn insert_measure_before(&mut self, idx: usize) {
         let at = idx.min(self.measure_sigs.len());
         let ts = self
@@ -310,7 +388,16 @@ impl MusicWorkshopApp {
                 numerator: 4,
                 denominator: 4,
             });
+        let insert_start_beat: f64 = self
+            .measure_sigs
+            .iter()
+            .take(at)
+            .map(|m| m.beats_in_measure())
+            .sum();
+        let inserted_beats = ts.beats_in_measure();
+
         self.measure_sigs.insert(at, ts);
+        self.shift_notes_from_beat(insert_start_beat, inserted_beats);
         self.selected_measure = at;
         self.status_message = format!(
             "Inserted Measure {} ({}/{})",
@@ -334,7 +421,16 @@ impl MusicWorkshopApp {
                 numerator: 4,
                 denominator: 4,
             });
+        let insert_start_beat: f64 = self
+            .measure_sigs
+            .iter()
+            .take(at)
+            .map(|m| m.beats_in_measure())
+            .sum();
+        let inserted_beats = ts.beats_in_measure();
+
         self.measure_sigs.insert(at, ts);
+        self.shift_notes_from_beat(insert_start_beat, inserted_beats);
         self.selected_measure = at;
         self.status_message = format!(
             "Inserted Measure {} ({}/{})",
@@ -790,78 +886,127 @@ impl MusicWorkshopApp {
     }
 
     fn draw_track_sidebar(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.heading("Tracks");
-            ui.separator();
+        let mut delete_candidate: Option<usize> = None;
 
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("+ Instrument").clicked() {
-                    let idx = self.tracks.len();
-                    self.tracks.push(Track {
-                        name: format!("Synth {}", idx + 1),
-                        voice: VoiceKind::Synth,
-                        drum_channels: Vec::new(),
-                        muted: false,
-                        solo: false,
-                        notes: Vec::new(),
-                    });
-                    self.selected_track = idx;
-                    self.selected_note = None;
-                    self.grid_context_target = GridContextTarget::None;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.heading("Tracks");
+                ui.separator();
+
+                let mut chosen_new_voice: Option<VoiceKind> = None;
+                ui.menu_button("+ Add Track", |ui| {
+                    for v in [VoiceKind::Piano, VoiceKind::Synth, VoiceKind::Drum] {
+                        if ui.button(v.label()).clicked() {
+                            chosen_new_voice = Some(v);
+                            ui.close_menu();
+                        }
+                    }
+                });
+                if let Some(v) = chosen_new_voice {
+                    self.add_track_with_voice(v);
                 }
 
-                if ui.button("+ Drum Track").clicked() {
-                    let idx = self.tracks.len();
-                    self.tracks.push(Track {
-                        name: format!("Drums {}", idx + 1),
-                        voice: VoiceKind::Drum,
-                        drum_channels: default_drum_channels(),
-                        muted: false,
-                        solo: false,
-                        notes: Vec::new(),
-                    });
-                    self.selected_track = idx;
-                    self.selected_note = None;
-                    self.grid_context_target = GridContextTarget::None;
+                ui.separator();
+
+                for idx in 0..self.tracks.len() {
+                    let is_selected = self.selected_track == idx;
+                    egui::Frame::group(ui.style())
+                        .inner_margin(egui::Margin::same(6.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .selectable_label(is_selected, &self.tracks[idx].name)
+                                    .clicked()
+                                {
+                                    self.selected_track = idx;
+                                    self.selected_note = None;
+                                    self.grid_context_target = GridContextTarget::None;
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.small_button("X").clicked() {
+                                            delete_candidate = Some(idx);
+                                        }
+                                    },
+                                );
+                            });
+
+                            ui.horizontal_wrapped(|ui| {
+                                ui.toggle_value(&mut self.tracks[idx].muted, "Mute");
+                                ui.toggle_value(&mut self.tracks[idx].solo, "Solo");
+                            });
+
+                            egui::ComboBox::from_id_salt(format!("voice_{idx}"))
+                                .selected_text(self.tracks[idx].voice.label())
+                                .show_ui(ui, |ui| {
+                                    for v in [VoiceKind::Piano, VoiceKind::Synth, VoiceKind::Drum] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.tracks[idx].voice,
+                                                v,
+                                                v.label(),
+                                            )
+                                            .changed()
+                                        {
+                                            self.tracks[idx].name = v.label().to_string();
+                                            if v.is_drum()
+                                                && self.tracks[idx].drum_channels.is_empty()
+                                            {
+                                                self.tracks[idx].drum_channels =
+                                                    default_drum_channels();
+                                            }
+                                        }
+                                    }
+                                });
+                        });
                 }
             });
 
-            ui.separator();
+        if let Some(idx) = delete_candidate {
+            self.request_delete_track(idx);
+        }
+    }
 
-            for idx in 0..self.tracks.len() {
-                let is_selected = self.selected_track == idx;
-                ui.group(|ui| {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .selectable_label(is_selected, &self.tracks[idx].name)
-                            .clicked()
-                        {
-                            self.selected_track = idx;
-                            self.selected_note = None;
-                            self.grid_context_target = GridContextTarget::None;
-                        }
-                        ui.toggle_value(&mut self.tracks[idx].muted, "M");
-                        ui.toggle_value(&mut self.tracks[idx].solo, "S");
-                    });
+    fn draw_delete_track_modal(&mut self, ctx: &egui::Context) {
+        let Some(idx) = self.pending_delete_track else {
+            return;
+        };
+        if idx >= self.tracks.len() {
+            self.pending_delete_track = None;
+            return;
+        }
 
-                    egui::ComboBox::from_id_salt(format!("voice_{idx}"))
-                        .selected_text(self.tracks[idx].voice.label())
-                        .show_ui(ui, |ui| {
-                            for v in [VoiceKind::Piano, VoiceKind::Synth, VoiceKind::Drum] {
-                                if ui
-                                    .selectable_value(&mut self.tracks[idx].voice, v, v.label())
-                                    .changed()
-                                {
-                                    self.tracks[idx].name = v.label().to_string();
-                                    if v.is_drum() && self.tracks[idx].drum_channels.is_empty() {
-                                        self.tracks[idx].drum_channels = default_drum_channels();
-                                    }
-                                }
-                            }
-                        });
+        let track_name = self.tracks[idx].name.clone();
+        let note_count = self.tracks[idx].notes.len();
+        let mut confirm_delete = false;
+        let mut cancel_delete = false;
+
+        egui::Window::new("Delete Track?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "Are you sure you want to delete \"{track_name}\"? It has {note_count} placed note(s)."
+                ));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Delete Track").clicked() {
+                        confirm_delete = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel_delete = true;
+                    }
                 });
-            }
-        });
+            });
+
+        if confirm_delete {
+            self.delete_track_now(idx);
+        } else if cancel_delete {
+            self.pending_delete_track = None;
+        }
     }
 }
 
@@ -877,19 +1022,17 @@ impl eframe::App for MusicWorkshopApp {
         let left_resp = egui::SidePanel::left("tracks_panel")
             .resizable(true)
             .default_width(210.0)
-            .min_width(150.0)
+            .width_range(140.0..=420.0)
             .show(ctx, |ui| {
                 self.draw_track_sidebar(ui);
             });
 
         let bottom_resp = egui::TopBottomPanel::bottom("live_player_panel")
             .resizable(true)
-            .default_height(165.0)
-            .min_height(110.0)
+            .default_height(190.0)
+            .height_range(80.0..=440.0)
             .show(ctx, |ui| {
-                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                    self.draw_live_player(ui);
-                });
+                self.draw_live_player(ui);
             });
 
         let panel_clicked = top_resp.response.clicked()
@@ -903,8 +1046,12 @@ impl eframe::App for MusicWorkshopApp {
             self.grid_context_target = GridContextTarget::None;
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            self.draw_note_grid(ui);
-        });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(egui::Margin::same(6.0)))
+            .show(ctx, |ui| {
+                self.draw_note_grid(ui);
+            });
+
+        self.draw_delete_track_modal(ctx);
     }
 }
