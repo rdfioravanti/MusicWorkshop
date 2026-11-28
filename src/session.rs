@@ -241,6 +241,25 @@ impl SessionState {
         let _ = self.audio_tx.send(AudioMsg::NoteOff { voice, pitch });
     }
 
+    pub fn audition_note_event(&self, track_idx: usize, note: &NoteEvent, bpm: f64) {
+        let Some(track) = self.tracks.get(track_idx) else {
+            return;
+        };
+        let duration_beats = note.duration.max(0.05);
+        let duration_secs = ((duration_beats * 60.0) / bpm.max(1.0)) as f32;
+        let dk = self.drum_kind_for_pitch(track_idx, note.pitch);
+        let _ = self.audio_tx.send(AudioMsg::NoteOn {
+            voice: track.voice,
+            drum_kind: dk,
+            pitch: note.pitch,
+            velocity: note.velocity,
+            duration_secs: Some(duration_secs),
+            fade_in: note.fade_in,
+            fade_out: note.fade_out,
+            fade_curve: note.fade_curve,
+        });
+    }
+
     pub fn scrub_playhead_to(&mut self, beat: f64) {
         let max_b = self.total_beats().max(0.0);
         self.transport.playhead_beat = beat.clamp(0.0, max_b);

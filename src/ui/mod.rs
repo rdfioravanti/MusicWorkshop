@@ -365,7 +365,7 @@ impl MusicWorkshopApp {
             }
             delete_pressed = i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete);
             space_pressed = i.key_pressed(Key::Space);
-            snap_toggled = i.key_pressed(Key::G);
+            snap_toggled = i.key_pressed(Key::B);
             place_toggled = i.key_pressed(Key::P);
         });
 

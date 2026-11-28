@@ -15,6 +15,7 @@ impl MusicWorkshopApp {
 
         let is_drum = self.session.tracks[track_idx].voice.is_drum();
         let voice = self.session.tracks[track_idx].voice;
+        let bpm = self.session.transport.bpm;
 
         let row_entries: Vec<(u8, Option<usize>, String)> = if is_drum {
             self.session.tracks[track_idx]
@@ -79,6 +80,7 @@ impl MusicWorkshopApp {
         let mut pending_measure_action: Option<(usize, i8)> = None;
         let mut zoom_delta_y: f32 = 0.0;
         let mut v_key_delta: f32 = 0.0;
+        let mut just_finished_resize = false;
 
         let scroll_resp = egui::ScrollArea::both()
             .id_salt(("note_grid_scroll", track_idx))
@@ -151,9 +153,20 @@ impl MusicWorkshopApp {
                     None
                 };
 
-                let pointer_pos = ui
-                    .ctx()
-                    .input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+                let (primary_pressed, primary_down, primary_released, pointer_pos) =
+                    ui.ctx().input(|i| {
+                        let pos = i
+                            .pointer
+                            .latest_pos()
+                            .or_else(|| i.pointer.hover_pos())
+                            .or_else(|| i.pointer.interact_pos());
+                        (
+                            i.pointer.primary_pressed(),
+                            i.pointer.primary_down(),
+                            i.pointer.primary_released(),
+                            pos,
+                        )
+                    });
 
                 if let Some(hover_pos) = pointer_pos {
                     if hit_edge(hover_pos).is_some() || self.drag_resize.is_some() {
@@ -161,29 +174,29 @@ impl MusicWorkshopApp {
                     }
                 }
 
-                if response.drag_started() {
-                    if let Some(start_pos) = response.interact_pointer_pos() {
-                        if let Some((n_idx, edge)) = hit_edge(start_pos) {
-                            if let Some(note) = self.session.tracks[track_idx].notes.get(n_idx) {
-                                self.selected_note = Some((track_idx, n_idx));
-                                self.grid_context_target = GridContextTarget::None;
-                                self.drag_resize = Some(DragResizeState {
-                                    track_idx,
-                                    note_idx: n_idx,
-                                    edge,
-                                    fixed_end_beat: note.start_beat + note.duration,
-                                    fixed_start_beat: note.start_beat,
-                                });
+                if primary_pressed && self.drag_resize.is_none() {
+                    if let Some(press_pos) = pointer_pos {
+                        if grid_rect.contains(press_pos) && ui.clip_rect().contains(press_pos) {
+                            if let Some((n_idx, edge)) = hit_edge(press_pos) {
+                                if let Some(note) = self.session.tracks[track_idx].notes.get(n_idx)
+                                {
+                                    self.selected_note = Some((track_idx, n_idx));
+                                    self.grid_context_target = GridContextTarget::None;
+                                    self.drag_resize = Some(DragResizeState {
+                                        track_idx,
+                                        note_idx: n_idx,
+                                        edge,
+                                        fixed_end_beat: note.start_beat + note.duration,
+                                        fixed_start_beat: note.start_beat,
+                                    });
+                                }
                             }
-                        } else {
-                            self.selected_note = None;
-                            self.grid_context_target = GridContextTarget::None;
                         }
                     }
                 }
 
                 if let Some(drag) = self.drag_resize {
-                    if drag.track_idx == track_idx && ui.ctx().input(|i| i.pointer.any_down()) {
+                    if drag.track_idx == track_idx && primary_down && !primary_released {
                         if let Some(cur_pos) = pointer_pos {
                             if let Some(note) =
                                 self.session.tracks[track_idx].notes.get_mut(drag.note_idx)
@@ -220,13 +233,15 @@ impl MusicWorkshopApp {
                                 }
                             }
                         }
-                    } else if !ui.ctx().input(|i| i.pointer.any_down()) {
+                    } else {
                         self.drag_resize = None;
+                        just_finished_resize = true;
                     }
                 }
 
-                if response.drag_stopped() {
+                if (primary_released || response.drag_stopped()) && self.drag_resize.is_some() {
                     self.drag_resize = None;
+                    just_finished_resize = true;
                 }
 
                 let is_header_drag = response.dragged()
@@ -382,7 +397,11 @@ impl MusicWorkshopApp {
                     }
                 });
 
-                if response.clicked() && self.drag_resize.is_none() && scrubbed_beat.is_none() {
+                if response.clicked()
+                    && self.drag_resize.is_none()
+                    && !just_finished_resize
+                    && scrubbed_beat.is_none()
+                {
                     self.grid_context_target = GridContextTarget::None;
                     if let Some(pos) = response.interact_pointer_pos() {
                         if pos.y >= outer_rect.top() && pos.y <= outer_rect.top() + header_h {
@@ -400,11 +419,10 @@ impl MusicWorkshopApp {
                                 note_rects.iter().find(|(_, r)| r.contains(pos))
                             {
                                 self.selected_note = Some((track_idx, n_idx));
-                                if let Some(note) = self.session.tracks[track_idx].notes.get(n_idx)
+                                if let Some(note) =
+                                    self.session.tracks[track_idx].notes.get(n_idx).cloned()
                                 {
-                                    let dk =
-                                        self.session.drum_kind_for_pitch(track_idx, note.pitch);
-                                    self.trigger_live_note_on(voice, dk, note.pitch);
+                                    self.session.audition_note_event(track_idx, &note, bpm);
                                 }
                             } else {
                                 self.selected_note = None;

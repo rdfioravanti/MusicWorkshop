@@ -328,7 +328,7 @@ impl MusicWorkshopApp {
                     ui.selectable_value(&mut self.step_divisions, 4, "1/16 (Sixteenth)");
                 });
 
-            ui.toggle_value(&mut self.snap_to_grid, "Snap (G)");
+            ui.toggle_value(&mut self.snap_to_grid, "Snap (B)");
             ui.toggle_value(&mut self.note_placing_enabled, "Place (P)");
 
             ui.label("Note Size:");
