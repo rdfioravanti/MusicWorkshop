@@ -1,10 +1,8 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 
-use crate::music::{note_name, DrumChannel, DrumPadKind, NoteEvent, VoiceKind};
+use crate::music::{note_name, DrumPadKind, NoteEvent, VoiceKind};
 
-use super::{
-    all_configurable_keys, key_short_label, CurveHandle, MusicWorkshopApp, ShortcutEditTarget,
-};
+use super::{key_short_label, CurveHandle, MusicWorkshopApp};
 
 fn is_accidental(pitch: u8) -> bool {
     matches!(pitch % 12, 1 | 3 | 6 | 8 | 10)
@@ -99,36 +97,6 @@ fn drum_base_color(kind: DrumPadKind) -> Color32 {
 }
 
 impl MusicWorkshopApp {
-    fn draw_shortcut_selector_ui(&mut self, ui: &mut egui::Ui, target: ShortcutEditTarget) {
-        let current_key = match target {
-            ShortcutEditTarget::MelodicPitch(pitch) => self.shortcut_for_pitch(pitch),
-            ShortcutEditTarget::DrumChannel(c_idx) => self
-                .session
-                .tracks
-                .get(self.session.selected_track)
-                .and_then(|t| t.drum_channels.get(c_idx))
-                .and_then(|ch| self.drum_key_map.get(&ch.pitch).copied()),
-        };
-
-        let cur_label = current_key
-            .map(key_short_label)
-            .unwrap_or_else(|| "None".into());
-
-        ui.horizontal(|ui| {
-            ui.label("Shortcut Key:");
-            egui::ComboBox::from_id_salt(("shortcut_key_combo", format!("{target:?}")))
-                .selected_text(cur_label)
-                .show_ui(ui, |ui| {
-                    for &k in all_configurable_keys() {
-                        let lbl = key_short_label(k);
-                        if ui.selectable_label(current_key == Some(k), lbl).clicked() {
-                            self.set_shortcut_for_target(target, k);
-                        }
-                    }
-                });
-        });
-    }
-
     pub(super) fn draw_drum_channel_context_menu(
         &mut self,
         ui: &mut egui::Ui,
@@ -148,14 +116,6 @@ impl MusicWorkshopApp {
         }
 
         if let Some(c_idx) = channel_idx {
-            let mut chosen_shortcut: Option<egui::Key> = None;
-            let cur_shortcut = self
-                .session
-                .tracks
-                .get(track_idx)
-                .and_then(|t| t.drum_channels.get(c_idx))
-                .and_then(|ch| self.drum_key_map.get(&ch.pitch).copied());
-
             if let Some(track) = self.session.tracks.get_mut(track_idx) {
                 if let Some(ch) = track.drum_channels.get_mut(c_idx) {
                     ui.label(format!("Channel {}: {}", c_idx + 1, ch.name));
@@ -183,38 +143,12 @@ impl MusicWorkshopApp {
                         ui.label(note_name(ch.pitch));
                     });
 
-                    ui.horizontal(|ui| {
-                        ui.label("Key:");
-                        let cur_lbl = cur_shortcut
-                            .map(key_short_label)
-                            .unwrap_or_else(|| "None".into());
-                        egui::ComboBox::from_id_salt(format!("ctx_drum_key_{track_idx}_{c_idx}"))
-                            .selected_text(cur_lbl)
-                            .show_ui(ui, |ui| {
-                                for &k in all_configurable_keys() {
-                                    if ui
-                                        .selectable_label(
-                                            cur_shortcut == Some(k),
-                                            key_short_label(k),
-                                        )
-                                        .clicked()
-                                    {
-                                        chosen_shortcut = Some(k);
-                                    }
-                                }
-                            });
-                    });
-
                     if track.drum_channels.len() > 1 && ui.button("Remove Channel").clicked() {
                         track.drum_channels.remove(c_idx);
                         ui.close_menu();
                     }
                     ui.separator();
                 }
-            }
-
-            if let Some(k) = chosen_shortcut {
-                self.set_shortcut_for_target(ShortcutEditTarget::DrumChannel(c_idx), k);
             }
         }
 
@@ -241,18 +175,7 @@ impl MusicWorkshopApp {
         }
 
         if add_clicked {
-            if let Some(track) = self.session.tracks.get_mut(track_idx) {
-                let next_num = track.drum_channels.len() + 1;
-                let label = format!(
-                    "{} #{} ({})",
-                    add_kind.label(),
-                    next_num,
-                    note_name(add_pitch)
-                );
-                track
-                    .drum_channels
-                    .push(DrumChannel::new(label, add_kind, add_pitch));
-            }
+            self.add_drum_channel_to_track(track_idx, add_kind, add_pitch);
         }
     }
 
@@ -674,9 +597,8 @@ impl MusicWorkshopApp {
                                 );
 
                                 let key_tag = self
-                                    .drum_key_map
-                                    .get(&ch.pitch)
-                                    .map(|k| format!(" [{}]", key_short_label(*k)))
+                                    .drum_shortcut_for_channel_index(c_idx)
+                                    .map(|k| format!(" [{}]", key_short_label(k)))
                                     .unwrap_or_default();
 
                                 ui.painter().text(
@@ -760,12 +682,7 @@ impl MusicWorkshopApp {
                         ui.heading(format!("Live Player — {track_name}"));
                         ui.toggle_value(&mut self.session.transport.recording, "Rec");
                         if voice.is_drum() {
-                            ui.small("Right-click pad to edit/add/bind");
-                        } else {
-                            let target = self
-                                .editing_shortcut
-                                .unwrap_or(ShortcutEditTarget::MelodicPitch(60));
-                            self.draw_shortcut_selector_ui(ui, target);
+                            ui.small("Keys 1-0, -, = follow pad order • Right-click pad to edit/add");
                         }
                     });
 

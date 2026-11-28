@@ -4,12 +4,16 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use crate::music::{midi_to_freq, DrumPadKind, VoiceKind};
 
+const DECLICK_ATTACK_SECS: f32 = 0.005;
+const DECLICK_RETIRE_SECS: f32 = 0.004;
+
 pub enum AudioMsg {
     NoteOn {
         voice: VoiceKind,
         drum_kind: DrumPadKind,
         pitch: u8,
         velocity: f32,
+        pressure: f32,
         duration_secs: Option<f32>,
         fade_in: f32,
         fade_out: f32,
@@ -22,18 +26,51 @@ pub enum AudioMsg {
     AllOff,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct VoiceEnvelopeSpec {
+    release_secs: f32,
+    vibrato_rate_hz: f32,
+    vibrato_semitones: f32,
+}
+
+fn envelope_spec_for(voice: VoiceKind) -> VoiceEnvelopeSpec {
+    match voice {
+        VoiceKind::Piano => VoiceEnvelopeSpec {
+            release_secs: 0.28,
+            vibrato_rate_hz: 0.0,
+            vibrato_semitones: 0.0,
+        },
+        VoiceKind::Synth => VoiceEnvelopeSpec {
+            release_secs: 0.09,
+            vibrato_rate_hz: 5.2,
+            vibrato_semitones: 0.04,
+        },
+        VoiceKind::Drum => VoiceEnvelopeSpec {
+            release_secs: 0.04,
+            vibrato_rate_hz: 0.0,
+            vibrato_semitones: 0.0,
+        },
+    }
+}
+
 struct ActiveVoice {
     voice: VoiceKind,
     drum_kind: DrumPadKind,
     pitch: u8,
     phase: f32,
+    lfo_phase: f32,
     env: f32,
+    release_env: f32,
+    declick: f32,
     gate: bool,
+    retiring: bool,
+    pressure: f32,
     age: f32,
     duration_secs: Option<f32>,
     fade_in: f32,
     fade_out: f32,
     fade_curve: f32,
+    spec: VoiceEnvelopeSpec,
     noise_seed: u32,
 }
 
@@ -53,6 +90,32 @@ impl ActiveVoice {
             g *= ((1.0 - t) / self.fade_out).clamp(0.0, 1.0).powf(curve);
         }
         g
+    }
+
+    fn update_envelopes(&mut self, dt: f32) {
+        if !self.retiring {
+            let step = dt / DECLICK_ATTACK_SECS.max(0.0005);
+            self.declick = (self.declick + step).min(1.0);
+        } else {
+            let step = dt / DECLICK_RETIRE_SECS.max(0.0005);
+            self.declick = (self.declick - step).max(0.0);
+        }
+
+        if !self.gate {
+            let rel_secs = self.spec.release_secs.max(0.005);
+            self.release_env = (self.release_env - dt / rel_secs).max(0.0);
+        }
+    }
+
+    fn effective_freq(&self) -> f32 {
+        let base = midi_to_freq(self.pitch);
+        if self.spec.vibrato_rate_hz > 0.0 && self.spec.vibrato_semitones > 0.0 {
+            let vib_lfo = (self.lfo_phase * std::f32::consts::TAU).sin();
+            let semitone_offset = vib_lfo * self.spec.vibrato_semitones;
+            base * 2.0_f32.powf(semitone_offset / 12.0)
+        } else {
+            base
+        }
     }
 }
 
@@ -141,44 +204,45 @@ fn process_audio(
                 drum_kind,
                 pitch,
                 velocity,
+                pressure,
                 duration_secs,
                 fade_in,
                 fade_out,
                 fade_curve,
             } => {
+                // Retire any active gated voice on the same (voice, pitch) with a
+                // brief de-click ramp while starting the fresh voice cleanly.
+                for v in voices.iter_mut() {
+                    if v.voice == voice && v.pitch == pitch && v.gate {
+                        v.gate = false;
+                        v.retiring = true;
+                    }
+                }
+
                 let seed_base =
                     0x1234_5678_u32.wrapping_add((pitch as u32).wrapping_mul(2_654_435_761));
                 let vel = velocity.clamp(0.05, 1.0);
-                if let Some(v) = voices
-                    .iter_mut()
-                    .find(|v| v.voice == voice && v.pitch == pitch)
-                {
-                    v.drum_kind = drum_kind;
-                    v.phase = 0.0;
-                    v.env = vel;
-                    v.gate = true;
-                    v.age = 0.0;
-                    v.duration_secs = duration_secs;
-                    v.fade_in = fade_in;
-                    v.fade_out = fade_out;
-                    v.fade_curve = fade_curve;
-                    v.noise_seed = seed_base;
-                } else {
-                    voices.push(ActiveVoice {
-                        voice,
-                        drum_kind,
-                        pitch,
-                        phase: 0.0,
-                        env: vel,
-                        gate: true,
-                        age: 0.0,
-                        duration_secs,
-                        fade_in,
-                        fade_out,
-                        fade_curve,
-                        noise_seed: seed_base,
-                    });
-                }
+                let spec = envelope_spec_for(voice);
+                voices.push(ActiveVoice {
+                    voice,
+                    drum_kind,
+                    pitch,
+                    phase: 0.0,
+                    lfo_phase: 0.0,
+                    env: vel,
+                    release_env: 1.0,
+                    declick: 0.0,
+                    gate: true,
+                    retiring: false,
+                    pressure: pressure.clamp(0.0, 1.0),
+                    age: 0.0,
+                    duration_secs,
+                    fade_in,
+                    fade_out,
+                    fade_curve,
+                    spec,
+                    noise_seed: seed_base,
+                });
             }
             AudioMsg::NoteOff { voice, pitch } => {
                 for v in voices.iter_mut() {
@@ -190,7 +254,7 @@ fn process_audio(
             AudioMsg::AllOff => {
                 for v in voices.iter_mut() {
                     v.gate = false;
-                    v.env = 0.0;
+                    v.retiring = true;
                 }
             }
         }
@@ -204,8 +268,16 @@ fn process_audio(
 
         for v in voices.iter_mut() {
             v.age += dt;
-            let freq = midi_to_freq(v.pitch);
+            v.update_envelopes(dt);
+
+            if v.spec.vibrato_rate_hz > 0.0 {
+                v.lfo_phase = (v.lfo_phase + v.spec.vibrato_rate_hz * dt) % 1.0;
+            }
+
+            let freq = v.effective_freq();
             let shape = v.shape_gain();
+            let anti_click = v.declick * v.declick;
+            let rel_curve = v.release_env * v.release_env;
 
             let sample = match v.voice {
                 VoiceKind::Piano => {
@@ -213,20 +285,18 @@ fn process_audio(
                     let f2 = (v.phase * 2.0 * std::f32::consts::TAU).sin() * 0.35;
                     let f3 = (v.phase * 3.0 * std::f32::consts::TAU).sin() * 0.12;
                     v.phase = (v.phase + freq * dt) % 1.0;
-                    let decay = if v.gate { 0.99995 } else { 0.9992 };
-                    v.env *= decay;
-                    (f1 + f2 + f3) * v.env * shape * 0.55
+                    // Continuous natural decay while held; smooth damper release after key-up.
+                    v.env *= (-dt * 0.55).exp();
+                    (f1 + f2 + f3) * v.env * rel_curve * shape * anti_click * 0.55
                 }
                 VoiceKind::Synth => {
                     let saw = 2.0 * v.phase - 1.0;
                     let sub = (v.phase * 0.5 * std::f32::consts::TAU).sin() * 0.5;
                     v.phase = (v.phase + freq * dt) % 1.0;
                     if v.gate {
-                        v.env *= (-dt * 1.4).exp();
-                    } else {
-                        v.env *= (-dt * 12.0).exp();
+                        v.env *= (-dt * 0.18).exp();
                     }
-                    (saw * 0.45 + sub) * v.env * shape * 0.45
+                    (saw * 0.45 + sub) * v.env * rel_curve * shape * anti_click * 0.45
                 }
                 VoiceKind::Drum => match v.drum_kind {
                     DrumPadKind::Kick => {
@@ -235,19 +305,19 @@ fn process_audio(
                         let s = (v.phase * std::f32::consts::TAU).sin();
                         v.phase = (v.phase + f * dt) % 1.0;
                         v.env *= (-dt * 6.5).exp();
-                        s * v.env * shape * 0.85
+                        s * v.env * rel_curve * shape * anti_click * 0.85
                     }
                     DrumPadKind::Snare => {
                         let noise = next_noise(&mut v.noise_seed);
                         let tone = (v.phase * std::f32::consts::TAU).sin() * 0.38;
                         v.phase = (v.phase + freq.clamp(90.0, 450.0) * dt) % 1.0;
                         v.env *= (-dt * 11.0).exp();
-                        (noise * 0.75 + tone) * v.env * shape * 0.65
+                        (noise * 0.75 + tone) * v.env * rel_curve * shape * anti_click * 0.65
                     }
                     DrumPadKind::HiHat => {
                         let noise = next_noise(&mut v.noise_seed);
                         v.env *= (-dt * 26.0).exp();
-                        noise * v.env * shape * 0.45
+                        noise * v.env * rel_curve * shape * anti_click * 0.45
                     }
                     DrumPadKind::HighTom | DrumPadKind::FloorTom => {
                         let pitch_drop = (-v.age * 14.0).exp();
@@ -259,14 +329,14 @@ fn process_audio(
                             _ => 7.0,
                         };
                         v.env *= (-dt * decay_rate).exp();
-                        body * v.env * shape * 0.75
+                        body * v.env * rel_curve * shape * anti_click * 0.75
                     }
                     DrumPadKind::Cymbal => {
                         let noise = next_noise(&mut v.noise_seed);
                         let ring = (v.phase * std::f32::consts::TAU).sin() * 0.2;
                         v.phase = (v.phase + (freq * 2.5).clamp(400.0, 3200.0) * dt) % 1.0;
                         v.env *= (-dt * 4.2).exp();
-                        (noise * 0.85 + ring) * v.env * shape * 0.42
+                        (noise * 0.85 + ring) * v.env * rel_curve * shape * anti_click * 0.42
                     }
                 },
             };
@@ -274,7 +344,7 @@ fn process_audio(
             mix += sample;
         }
 
-        voices.retain(|v| v.env > 0.0001);
+        voices.retain(|v| v.env > 0.0001 && v.release_env > 0.0001 && v.declick > 0.0001);
         let out = (mix * 1.4).tanh();
         for ch in frame.iter_mut() {
             *ch = out;

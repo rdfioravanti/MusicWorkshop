@@ -3,7 +3,7 @@ mod inspector;
 mod tracks;
 mod transport;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::mpsc::Sender;
 
 use cpal::Stream;
@@ -11,7 +11,7 @@ use eframe::egui::{self, Key};
 
 use crate::audio::AudioMsg;
 use crate::music::{
-    default_drum_channels, note_name, ChordQuality, DrumPadKind, ProgressionPreset, VoiceKind,
+    note_name, ChordQuality, DrumChannel, DrumPadKind, ProgressionPreset, VoiceKind,
 };
 use crate::session::SessionState;
 
@@ -69,6 +69,13 @@ struct DragResizeState {
     fixed_start_beat: f64,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct DragDrumRowState {
+    track_idx: usize,
+    from_channel_idx: usize,
+    target_channel_idx: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CurveHandle {
     FadeIn,
@@ -83,52 +90,20 @@ enum GridContextTarget {
     Measure { measure_idx: usize },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ShortcutEditTarget {
-    MelodicPitch(u8),
-    DrumChannel(usize),
-}
-
-pub(super) fn all_configurable_keys() -> &'static [Key] {
-    &[
-        Key::A,
-        Key::B,
-        Key::C,
-        Key::D,
-        Key::E,
-        Key::F,
-        Key::G,
-        Key::H,
-        Key::I,
-        Key::J,
-        Key::K,
-        Key::L,
-        Key::M,
-        Key::N,
-        Key::O,
-        Key::P,
-        Key::Q,
-        Key::R,
-        Key::S,
-        Key::T,
-        Key::U,
-        Key::V,
-        Key::W,
-        Key::X,
-        Key::Y,
-        Key::Z,
-        Key::Num0,
-        Key::Num1,
-        Key::Num2,
-        Key::Num3,
-        Key::Num4,
-        Key::Num5,
-        Key::Num6,
-        Key::Num7,
-        Key::Num8,
-        Key::Num9,
-    ]
-}
+pub(super) const RESERVED_DRUM_SHORTCUT_KEYS: &[Key] = &[
+    Key::Num1,
+    Key::Num2,
+    Key::Num3,
+    Key::Num4,
+    Key::Num5,
+    Key::Num6,
+    Key::Num7,
+    Key::Num8,
+    Key::Num9,
+    Key::Num0,
+    Key::Minus,
+    Key::Equals,
+];
 
 pub(super) fn key_short_label(key: Key) -> String {
     match key {
@@ -142,6 +117,8 @@ pub(super) fn key_short_label(key: Key) -> String {
         Key::Num7 => "7".into(),
         Key::Num8 => "8".into(),
         Key::Num9 => "9".into(),
+        Key::Minus => "-".into(),
+        Key::Equals => "=".into(),
         other => format!("{other:?}"),
     }
 }
@@ -157,6 +134,7 @@ pub struct MusicWorkshopApp {
     note_placing_enabled: bool,
     grid_h_zoom: f32,
     drag_resize: Option<DragResizeState>,
+    drag_drum_row: Option<DragDrumRowState>,
     selected_note: Option<(usize, usize)>,
     grid_context_target: GridContextTarget,
     drag_curve_handle: Option<CurveHandle>,
@@ -166,8 +144,6 @@ pub struct MusicWorkshopApp {
     new_drum_pitch: u8,
 
     melodic_key_map: Vec<(Key, u8)>,
-    drum_key_map: HashMap<u8, Key>,
-    editing_shortcut: Option<ShortcutEditTarget>,
 
     key_root_pitch: u8,
     chord_quality: ChordQuality,
@@ -200,23 +176,6 @@ impl MusicWorkshopApp {
             (Key::K, 72),
         ];
 
-        let mut drum_key_map = HashMap::new();
-        let default_drum_keys = [
-            Key::Num1,
-            Key::Num2,
-            Key::Num3,
-            Key::Num4,
-            Key::Num5,
-            Key::Num6,
-            Key::Num7,
-            Key::Num8,
-        ];
-        for (idx, ch) in default_drum_channels().iter().enumerate() {
-            if let Some(&k) = default_drum_keys.get(idx) {
-                drum_key_map.insert(ch.pitch, k);
-            }
-        }
-
         Self {
             _audio_stream: audio_stream,
             session: SessionState::new(audio_tx),
@@ -227,6 +186,7 @@ impl MusicWorkshopApp {
             note_placing_enabled: true,
             grid_h_zoom: 1.0,
             drag_resize: None,
+            drag_drum_row: None,
             selected_note: Some((0, 0)),
             grid_context_target: GridContextTarget::None,
             drag_curve_handle: None,
@@ -234,8 +194,6 @@ impl MusicWorkshopApp {
             new_drum_kind: DrumPadKind::Kick,
             new_drum_pitch: 43,
             melodic_key_map,
-            drum_key_map,
-            editing_shortcut: None,
             key_root_pitch: 60,
             chord_quality: ChordQuality::Major,
             chord_inversion: 0,
@@ -245,39 +203,94 @@ impl MusicWorkshopApp {
         }
     }
 
+    pub(super) fn drum_shortcut_for_channel_index(&self, channel_idx: usize) -> Option<Key> {
+        RESERVED_DRUM_SHORTCUT_KEYS.get(channel_idx).copied()
+    }
+
+    pub(super) fn drum_shortcut_for_pitch(&self, pitch: u8) -> Option<Key> {
+        let track = self.session.tracks.get(self.session.selected_track)?;
+        if !track.voice.is_drum() {
+            return None;
+        }
+        let c_idx = track.drum_channels.iter().position(|c| c.pitch == pitch)?;
+        self.drum_shortcut_for_channel_index(c_idx)
+    }
+
+    pub(super) fn add_drum_channel_to_track(
+        &mut self,
+        track_idx: usize,
+        kind: DrumPadKind,
+        preferred_pitch: u8,
+    ) {
+        let Some(track) = self.session.tracks.get_mut(track_idx) else {
+            return;
+        };
+        if !track.voice.is_drum() {
+            return;
+        }
+
+        let used_pitches: HashSet<u8> = track.drum_channels.iter().map(|c| c.pitch).collect();
+        let pitch = if !used_pitches.contains(&preferred_pitch) {
+            preferred_pitch
+        } else {
+            (35..=81)
+                .chain(24..=96)
+                .find(|p| !used_pitches.contains(p))
+                .unwrap_or(preferred_pitch)
+        };
+
+        let next_num = track.drum_channels.len() + 1;
+        let label = format!("{} #{} ({})", kind.label(), next_num, note_name(pitch));
+        track
+            .drum_channels
+            .push(DrumChannel::new(label.clone(), kind, pitch));
+
+        let new_c_idx = track.drum_channels.len() - 1;
+        if let Some(key) = self.drum_shortcut_for_channel_index(new_c_idx) {
+            self.status_message = format!("Added {label} [Key {}]", key_short_label(key));
+        } else {
+            self.status_message = format!("Added {label} [No free shortcut]");
+        }
+    }
+
+    pub(super) fn move_drum_channel(
+        &mut self,
+        track_idx: usize,
+        from_channel_idx: usize,
+        to_channel_idx: usize,
+    ) {
+        let Some(track) = self.session.tracks.get_mut(track_idx) else {
+            return;
+        };
+        if !track.voice.is_drum() || from_channel_idx >= track.drum_channels.len() {
+            return;
+        }
+        let clamped_target = to_channel_idx.min(track.drum_channels.len().saturating_sub(1));
+        if from_channel_idx == clamped_target {
+            return;
+        }
+        let moved = track.drum_channels.remove(from_channel_idx);
+        let name = moved.name.clone();
+        track.drum_channels.insert(clamped_target, moved);
+        self.status_message = format!("Reordered drum channel: {name}");
+    }
+
     pub(super) fn shortcut_for_pitch(&self, pitch: u8) -> Option<Key> {
-        self.drum_key_map.get(&pitch).copied().or_else(|| {
+        let active_is_drum = self
+            .session
+            .tracks
+            .get(self.session.selected_track)
+            .map(|t| t.voice.is_drum())
+            .unwrap_or(false);
+
+        if active_is_drum {
+            self.drum_shortcut_for_pitch(pitch)
+        } else {
             self.melodic_key_map
                 .iter()
                 .find(|(_, p)| *p == pitch)
                 .map(|(k, _)| *k)
-        })
-    }
-
-    pub(super) fn set_shortcut_for_target(&mut self, target: ShortcutEditTarget, key: Key) {
-        match target {
-            ShortcutEditTarget::MelodicPitch(pitch) => {
-                self.melodic_key_map.retain(|(k, p)| *k != key && *p != pitch);
-                self.melodic_key_map.push((key, pitch));
-                self.status_message =
-                    format!("Mapped {} -> {}", key_short_label(key), note_name(pitch));
-            }
-            ShortcutEditTarget::DrumChannel(c_idx) => {
-                if let Some(ch) = self
-                    .session
-                    .tracks
-                    .get(self.session.selected_track)
-                    .and_then(|t| t.drum_channels.get(c_idx))
-                {
-                    let pitch = ch.pitch;
-                    self.drum_key_map.retain(|_, k| *k != key);
-                    self.drum_key_map.insert(pitch, key);
-                    self.status_message =
-                        format!("Mapped {} -> {}", key_short_label(key), ch.name);
-                }
-            }
         }
-        self.editing_shortcut = None;
     }
 
     pub(super) fn trigger_live_note_on(
@@ -336,10 +349,9 @@ impl MusicWorkshopApp {
                 .map(|t| {
                     t.drum_channels
                         .iter()
-                        .filter_map(|ch| {
-                            self.drum_key_map
-                                .get(&ch.pitch)
-                                .copied()
+                        .enumerate()
+                        .filter_map(|(c_idx, ch)| {
+                            self.drum_shortcut_for_channel_index(c_idx)
                                 .map(|k| (k, ch.pitch))
                         })
                         .collect()
@@ -356,11 +368,9 @@ impl MusicWorkshopApp {
         let mut place_toggled = false;
 
         ctx.input(|i| {
-            if self.editing_shortcut.is_none() {
-                for (key, pitch) in &mappings {
-                    if i.key_down(*key) {
-                        currently_down.insert(*pitch);
-                    }
+            for (key, pitch) in &mappings {
+                if i.key_down(*key) {
+                    currently_down.insert(*pitch);
                 }
             }
             delete_pressed = i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete);

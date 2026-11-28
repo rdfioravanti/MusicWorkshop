@@ -107,6 +107,36 @@ impl MusicWorkshopApp {
         self.status_message = format!("Deleted Measure {}", idx + 1);
     }
 
+    fn non_overlapping_duration(
+        notes: &[NoteEvent],
+        pitch: u8,
+        start_beat: f64,
+        desired_duration: f64,
+    ) -> Option<f64> {
+        let occupied_at_start = notes.iter().any(|n| {
+            n.pitch == pitch
+                && start_beat >= n.start_beat - 1e-9
+                && start_beat < (n.start_beat + n.duration) - 1e-9
+        });
+        if occupied_at_start {
+            return None;
+        }
+
+        let next_start = notes
+            .iter()
+            .filter(|n| n.pitch == pitch && n.start_beat > start_beat + 1e-9)
+            .map(|n| n.start_beat)
+            .fold(f64::INFINITY, f64::min);
+
+        let max_dur = if next_start.is_finite() {
+            (next_start - start_beat).max(0.05)
+        } else {
+            desired_duration.max(0.05)
+        };
+
+        Some(desired_duration.max(0.05).min(max_dur))
+    }
+
     fn stamp_chord(
         &mut self,
         root_pitch: u8,
@@ -129,16 +159,22 @@ impl MusicWorkshopApp {
 
         let pitches = chord_pitches(root_pitch, quality, self.chord_inversion);
         let vel = self.default_velocity;
+        let mut stamped_pitches = Vec::new();
         if let Some(track) = self.session.tracks.get_mut(self.session.selected_track) {
             for &pitch in &pitches {
-                add_unique_note(
-                    &mut track.notes,
-                    NoteEvent::new(pitch, start_beat, duration, vel),
-                );
+                if let Some(clamped_dur) =
+                    Self::non_overlapping_duration(&track.notes, pitch, start_beat, duration)
+                {
+                    add_unique_note(
+                        &mut track.notes,
+                        NoteEvent::new(pitch, start_beat, clamped_dur, vel),
+                    );
+                    stamped_pitches.push(pitch);
+                }
             }
         }
 
-        for pitch in pitches {
+        for pitch in stamped_pitches {
             self.trigger_live_note_on(voice, DrumPadKind::Kick, pitch);
         }
         self.status_message = format!(
@@ -181,10 +217,14 @@ impl MusicWorkshopApp {
                     let pitches = chord_pitches(root, quality, self.chord_inversion);
 
                     for &pitch in &pitches {
-                        add_unique_note(
-                            &mut track.notes,
-                            NoteEvent::new(pitch, *m_start, duration, vel),
-                        );
+                        if let Some(clamped_dur) =
+                            Self::non_overlapping_duration(&track.notes, pitch, *m_start, duration)
+                        {
+                            add_unique_note(
+                                &mut track.notes,
+                                NoteEvent::new(pitch, *m_start, clamped_dur, vel),
+                            );
+                        }
                     }
                     if offset_idx == 0 {
                         preview_pitches = pitches;
