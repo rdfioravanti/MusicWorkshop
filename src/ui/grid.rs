@@ -1,4 +1,4 @@
-use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, CursorIcon, Key, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::music::{add_unique_note, note_name, NoteEvent};
 
@@ -54,7 +54,7 @@ impl MusicWorkshopApp {
                 self.grid_h_zoom = 1.0;
             }
             ui.label(
-                "Scroll to zoom horizontally • Click cell to add (P toggles placing) • Drag note edges to resize • Right-click note, drum row, or measure",
+                "Scroll to zoom horizontally • Scrollbar or Up/Down keys to scroll vertically • Click cell to add (P toggles placing)",
             );
         });
 
@@ -77,8 +77,10 @@ impl MusicWorkshopApp {
         let mut clicked_measure: Option<usize> = None;
         let mut pending_measure_action: Option<(usize, i8)> = None;
         let mut zoom_delta_y: f32 = 0.0;
+        let mut v_key_delta: f32 = 0.0;
 
         let scroll_resp = egui::ScrollArea::both()
+            .id_salt(("note_grid_scroll", track_idx))
             .auto_shrink([false, false])
             .max_height(scroll_view_h)
             .show(ui, |ui| {
@@ -92,13 +94,28 @@ impl MusicWorkshopApp {
                     Vec2::new((total_beats as f32) * beat_width, grid_h),
                 );
 
-                if response.hovered() {
-                    ui.ctx().input(|i| {
+                // Prevent wheel scrolling from moving vertically; use vertical wheel for horizontal zoom,
+                // and allow Up/Down arrow keys or scrollbar dragging for vertical movement.
+                if response.hovered() || ui.rect_contains_pointer(ui.clip_rect()) {
+                    ui.ctx().input_mut(|i| {
                         let dy = i.smooth_scroll_delta.y;
                         if dy.abs() > 0.01 {
                             zoom_delta_y = dy;
                         }
+                        i.smooth_scroll_delta.y = 0.0;
+                        i.raw_scroll_delta.y = 0.0;
+
+                        if i.key_pressed(Key::ArrowUp) {
+                            v_key_delta -= row_height * 2.0;
+                        }
+                        if i.key_pressed(Key::ArrowDown) {
+                            v_key_delta += row_height * 2.0;
+                        }
                     });
+                }
+
+                if v_key_delta.abs() > 0.01 {
+                    ui.scroll_with_delta(Vec2::new(0.0, -v_key_delta));
                 }
 
                 let note_row_idx = |note: &NoteEvent| -> Option<usize> {

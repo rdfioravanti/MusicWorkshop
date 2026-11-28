@@ -49,6 +49,69 @@ fn point_in_polygon(pt: Pos2, poly: &[Pos2]) -> bool {
     inside
 }
 
+fn paint_drum_pad_shape(
+    painter: &egui::Painter,
+    rect: Rect,
+    kind: DrumPadKind,
+    fill: Color32,
+    stroke: Stroke,
+) {
+    let c = rect.center();
+    let half_w = rect.width() * 0.5;
+    let half_h = rect.height() * 0.5;
+    let r = half_w.min(half_h);
+
+    match kind {
+        DrumPadKind::Kick => {
+            painter.circle_filled(c, r, fill);
+            painter.circle_stroke(c, r, stroke);
+            painter.circle_stroke(c, r * 0.72, Stroke::new(1.0_f32, Color32::from_white_alpha(45)));
+        }
+        DrumPadKind::Snare => {
+            let pts = vec![
+                Pos2::new(c.x, rect.top()),
+                Pos2::new(rect.right(), c.y),
+                Pos2::new(c.x, rect.bottom()),
+                Pos2::new(rect.left(), c.y),
+            ];
+            painter.add(Shape::convex_polygon(pts, fill, stroke));
+        }
+        DrumPadKind::HiHat => {
+            let pts = vec![
+                Pos2::new(rect.left() + half_w * 0.14, rect.top()),
+                Pos2::new(rect.right() - half_w * 0.14, rect.top()),
+                Pos2::new(c.x, rect.bottom()),
+            ];
+            painter.add(Shape::convex_polygon(pts, fill, stroke));
+        }
+        _ => {
+            // Chamfered / rounded pad for any additional DrumPadKind variants
+            let dx = rect.width() * 0.2;
+            let dy = rect.height() * 0.2;
+            let pts = vec![
+                Pos2::new(rect.left() + dx, rect.top()),
+                Pos2::new(rect.right() - dx, rect.top()),
+                Pos2::new(rect.right(), rect.top() + dy),
+                Pos2::new(rect.right(), rect.bottom() - dy),
+                Pos2::new(rect.right() - dx, rect.bottom()),
+                Pos2::new(rect.left() + dx, rect.bottom()),
+                Pos2::new(rect.left(), rect.bottom() - dy),
+                Pos2::new(rect.left(), rect.top() + dy),
+            ];
+            painter.add(Shape::convex_polygon(pts, fill, stroke));
+        }
+    }
+}
+
+fn drum_base_color(kind: DrumPadKind) -> Color32 {
+    match kind {
+        DrumPadKind::Kick => Color32::from_rgb(155, 65, 65),
+        DrumPadKind::Snare => Color32::from_rgb(175, 115, 50),
+        DrumPadKind::HiHat => Color32::from_rgb(65, 130, 165),
+        _ => Color32::from_rgb(110, 95, 155),
+    }
+}
+
 impl MusicWorkshopApp {
     pub(super) fn draw_drum_channel_context_menu(
         &mut self,
@@ -424,6 +487,122 @@ impl MusicWorkshopApp {
         }
     }
 
+    fn draw_shaped_drum_pads(&mut self, ui: &mut egui::Ui, track_idx: usize) {
+        let channels_snapshot = self.tracks[track_idx].drum_channels.clone();
+        let avail = ui.available_size();
+        let pad_w = 88.0_f32;
+        let pad_h = (avail.y - 24.0).clamp(48.0, 96.0);
+
+        egui::ScrollArea::both()
+            .id_salt(("drum_live_pads_scroll", track_idx))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (c_idx, ch) in channels_snapshot.iter().enumerate() {
+                        ui.vertical(|ui| {
+                            let (pad_rect, pad_resp) = ui.allocate_exact_size(
+                                Vec2::new(pad_w, pad_h),
+                                Sense::click_and_drag(),
+                            );
+
+                            let held_mouse = pad_resp.is_pointer_button_down_on()
+                                || (pad_resp.hovered()
+                                    && ui.ctx().input(|i| i.pointer.any_down()));
+                            let held_key = self.held_computer_pitches.contains(&ch.pitch);
+                            let active = held_mouse || held_key;
+
+                            if pad_resp.clicked() || pad_resp.drag_started() {
+                                self.trigger_live_note_on(VoiceKind::Drum, ch.kind, ch.pitch);
+                            }
+                            if pad_resp.drag_stopped() {
+                                self.trigger_live_note_off(VoiceKind::Drum, ch.pitch);
+                            }
+
+                            pad_resp.context_menu(|ui| {
+                                self.draw_drum_channel_context_menu(
+                                    ui,
+                                    track_idx,
+                                    Some(c_idx),
+                                );
+                            });
+
+                            let base = drum_base_color(ch.kind);
+                            let fill = if active {
+                                Color32::from_rgb(110, 220, 175)
+                            } else if pad_resp.hovered() {
+                                base.linear_multiply(1.18)
+                            } else {
+                                base
+                            };
+                            let stroke = if active {
+                                Stroke::new(2.0_f32, Color32::from_rgb(250, 230, 120))
+                            } else {
+                                Stroke::new(1.2_f32, Color32::from_gray(35))
+                            };
+
+                            let shape_rect = pad_rect.shrink2(Vec2::new(6.0, 4.0));
+                            paint_drum_pad_shape(
+                                ui.painter(),
+                                shape_rect,
+                                ch.kind,
+                                fill,
+                                stroke,
+                            );
+
+                            ui.painter().text(
+                                pad_rect.center() - Vec2::new(0.0, 6.0),
+                                egui::Align2::CENTER_CENTER,
+                                ch.kind.label(),
+                                egui::FontId::proportional(11.0),
+                                Color32::WHITE,
+                            );
+                            ui.painter().text(
+                                pad_rect.center() + Vec2::new(0.0, 8.0),
+                                egui::Align2::CENTER_CENTER,
+                                note_name(ch.pitch),
+                                egui::FontId::proportional(9.5),
+                                Color32::from_gray(240),
+                            );
+
+                            if let Some(m_ch) =
+                                self.tracks[track_idx].drum_channels.get_mut(c_idx)
+                            {
+                                ui.horizontal(|ui| {
+                                    ui.set_max_width(pad_w);
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut m_ch.pitch)
+                                                .range(0..=127)
+                                                .custom_formatter(|v, _| {
+                                                    let p = v
+                                                        .round()
+                                                        .clamp(0.0, 127.0)
+                                                        as u8;
+                                                    format!("{} ({p})", note_name(p))
+                                                })
+                                                .custom_parser(|s| {
+                                                    s.trim()
+                                                        .parse::<u8>()
+                                                        .ok()
+                                                        .map(|p| p as f64)
+                                                }),
+                                        )
+                                        .changed()
+                                    {
+                                        m_ch.name = format!(
+                                            "{} ({})",
+                                            m_ch.kind.label(),
+                                            note_name(m_ch.pitch)
+                                        );
+                                    }
+                                });
+                            }
+                        });
+                    }
+                });
+            });
+    }
+
     pub(super) fn draw_live_player(&mut self, ui: &mut egui::Ui) {
         let Some(track_idx) = (self.selected_track < self.tracks.len()).then_some(self.selected_track)
         else {
@@ -447,73 +626,12 @@ impl MusicWorkshopApp {
                     ui.horizontal(|ui| {
                         ui.heading(format!("Live Player — {track_name}"));
                         if voice.is_drum() {
-                            ui.small("Click pad • Right-click to edit");
+                            ui.small("Click pad • Right-click to edit/add");
                         }
                     });
 
                     if voice.is_drum() {
-                        egui::ScrollArea::both()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    let channels_snapshot =
-                                        self.tracks[track_idx].drum_channels.clone();
-
-                                    for (c_idx, ch) in channels_snapshot.iter().enumerate() {
-                                        ui.group(|ui| {
-                                            let pad_resp = ui.button(&ch.name);
-                                            if pad_resp.clicked() {
-                                                self.trigger_live_note_on(
-                                                    VoiceKind::Drum,
-                                                    ch.kind,
-                                                    ch.pitch,
-                                                );
-                                            }
-                                            pad_resp.context_menu(|ui| {
-                                                self.draw_drum_channel_context_menu(
-                                                    ui,
-                                                    track_idx,
-                                                    Some(c_idx),
-                                                );
-                                            });
-
-                                            if let Some(m_ch) =
-                                                self.tracks[track_idx].drum_channels.get_mut(c_idx)
-                                            {
-                                                ui.horizontal(|ui| {
-                                                    ui.label("Pitch:");
-                                                    if ui
-                                                        .add(
-                                                            egui::DragValue::new(&mut m_ch.pitch)
-                                                                .range(0..=127)
-                                                                .custom_formatter(|v, _| {
-                                                                    let p = v
-                                                                        .round()
-                                                                        .clamp(0.0, 127.0)
-                                                                        as u8;
-                                                                    format!("{} ({p})", note_name(p))
-                                                                })
-                                                                .custom_parser(|s| {
-                                                                    s.trim()
-                                                                        .parse::<u8>()
-                                                                        .ok()
-                                                                        .map(|p| p as f64)
-                                                                }),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        m_ch.name = format!(
-                                                            "{} ({})",
-                                                            m_ch.kind.label(),
-                                                            note_name(m_ch.pitch)
-                                                        );
-                                                    }
-                                                });
-                                            }
-                                        });
-                                    }
-                                });
-                            });
+                        self.draw_shaped_drum_pads(ui, track_idx);
                     } else {
                         let pitches: Vec<u8> = (60..=72).collect();
                         self.draw_shaped_piano_keyboard(ui, voice, &pitches);
