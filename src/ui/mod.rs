@@ -3,15 +3,17 @@ mod inspector;
 mod tracks;
 mod transport;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
-use std::time::Instant;
 
 use cpal::Stream;
 use eframe::egui::{self, Key};
 
 use crate::audio::AudioMsg;
-use crate::music::{default_drum_channels, note_name, ChordQuality, DrumPadKind, NoteEvent, ProgressionPreset, TimeSignature, Track, VoiceKind};
+use crate::music::{
+    default_drum_channels, note_name, ChordQuality, DrumPadKind, ProgressionPreset, VoiceKind,
+};
+use crate::session::SessionState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteSize {
@@ -81,13 +83,73 @@ enum GridContextTarget {
     Measure { measure_idx: usize },
 }
 
-pub struct MusicWorkshopApp {
-    audio_tx: Sender<AudioMsg>,
-    _audio_stream: Option<Stream>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ShortcutEditTarget {
+    MelodicPitch(u8),
+    DrumChannel(usize),
+}
 
-    bpm: f64,
-    measure_sigs: Vec<TimeSignature>,
-    selected_measure: usize,
+pub(super) fn all_configurable_keys() -> &'static [Key] {
+    &[
+        Key::A,
+        Key::B,
+        Key::C,
+        Key::D,
+        Key::E,
+        Key::F,
+        Key::G,
+        Key::H,
+        Key::I,
+        Key::J,
+        Key::K,
+        Key::L,
+        Key::M,
+        Key::N,
+        Key::O,
+        Key::P,
+        Key::Q,
+        Key::R,
+        Key::S,
+        Key::T,
+        Key::U,
+        Key::V,
+        Key::W,
+        Key::X,
+        Key::Y,
+        Key::Z,
+        Key::Num0,
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ]
+}
+
+pub(super) fn key_short_label(key: Key) -> String {
+    match key {
+        Key::Num0 => "0".into(),
+        Key::Num1 => "1".into(),
+        Key::Num2 => "2".into(),
+        Key::Num3 => "3".into(),
+        Key::Num4 => "4".into(),
+        Key::Num5 => "5".into(),
+        Key::Num6 => "6".into(),
+        Key::Num7 => "7".into(),
+        Key::Num8 => "8".into(),
+        Key::Num9 => "9".into(),
+        other => format!("{other:?}"),
+    }
+}
+
+pub struct MusicWorkshopApp {
+    _audio_stream: Option<Stream>,
+    pub(super) session: SessionState,
+
     step_divisions: usize,
     note_size: NoteSize,
     default_velocity: f32,
@@ -100,10 +162,12 @@ pub struct MusicWorkshopApp {
     drag_curve_handle: Option<CurveHandle>,
     pending_delete_track: Option<usize>,
 
-    tracks: Vec<Track>,
-    selected_track: usize,
     new_drum_kind: DrumPadKind,
     new_drum_pitch: u8,
+
+    melodic_key_map: Vec<(Key, u8)>,
+    drum_key_map: HashMap<u8, Key>,
+    editing_shortcut: Option<ShortcutEditTarget>,
 
     key_root_pitch: u8,
     chord_quality: ChordQuality,
@@ -111,10 +175,6 @@ pub struct MusicWorkshopApp {
     progression_preset: ProgressionPreset,
     status_message: String,
 
-    playing: bool,
-    playhead_beat: f64,
-    last_frame_time: Instant,
-    active_scheduled_notes: HashSet<(usize, usize)>,
     held_computer_pitches: HashSet<u8>,
 }
 
@@ -124,67 +184,42 @@ impl MusicWorkshopApp {
         audio_stream: Option<Stream>,
         audio_status: String,
     ) -> Self {
-        let measure_sigs = vec![
-            TimeSignature { numerator: 4, denominator: 4 },
-            TimeSignature { numerator: 4, denominator: 4 },
-            TimeSignature { numerator: 3, denominator: 4 },
-            TimeSignature { numerator: 4, denominator: 4 },
-            TimeSignature { numerator: 4, denominator: 4 },
-            TimeSignature { numerator: 4, denominator: 4 },
-            TimeSignature { numerator: 4, denominator: 4 },
-            TimeSignature { numerator: 4, denominator: 4 },
+        let melodic_key_map = vec![
+            (Key::A, 60),
+            (Key::W, 61),
+            (Key::S, 62),
+            (Key::E, 63),
+            (Key::D, 64),
+            (Key::F, 65),
+            (Key::T, 66),
+            (Key::G, 67),
+            (Key::Y, 68),
+            (Key::H, 69),
+            (Key::U, 70),
+            (Key::J, 71),
+            (Key::K, 72),
         ];
 
-        let tracks = vec![
-            Track {
-                name: "Piano".into(),
-                voice: VoiceKind::Piano,
-                drum_channels: Vec::new(),
-                muted: false,
-                solo: false,
-                notes: vec![
-                    NoteEvent::new(60, 0.0, 0.5, 0.85),
-                    NoteEvent::new(64, 1.0, 0.5, 0.85),
-                    NoteEvent::new(67, 2.0, 0.5, 0.85),
-                    NoteEvent::new(72, 3.0, 1.0, 0.9),
-                ],
-            },
-            Track {
-                name: "Synth".into(),
-                voice: VoiceKind::Synth,
-                drum_channels: Vec::new(),
-                muted: false,
-                solo: false,
-                notes: vec![
-                    NoteEvent::new(48, 0.0, 1.0, 0.8),
-                    NoteEvent::new(48, 2.0, 1.0, 0.8),
-                ],
-            },
-            Track {
-                name: "Drum".into(),
-                voice: VoiceKind::Drum,
-                drum_channels: default_drum_channels(),
-                muted: false,
-                solo: false,
-                notes: vec![
-                    NoteEvent::new(36, 0.0, 0.25, 0.95),
-                    NoteEvent::new(38, 1.0, 0.25, 0.85),
-                    NoteEvent::new(36, 2.0, 0.25, 0.9),
-                    NoteEvent::new(38, 3.0, 0.25, 0.85),
-                    NoteEvent::new(42, 0.5, 0.25, 0.65),
-                    NoteEvent::new(42, 1.5, 0.25, 0.65),
-                    NoteEvent::new(42, 2.5, 0.25, 0.65),
-                    NoteEvent::new(42, 3.5, 0.25, 0.65),
-                ],
-            },
+        let mut drum_key_map = HashMap::new();
+        let default_drum_keys = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
         ];
+        for (idx, ch) in default_drum_channels().iter().enumerate() {
+            if let Some(&k) = default_drum_keys.get(idx) {
+                drum_key_map.insert(ch.pitch, k);
+            }
+        }
 
         Self {
-            audio_tx,
             _audio_stream: audio_stream,
-            bpm: 120.0,
-            measure_sigs,
-            selected_measure: 0,
+            session: SessionState::new(audio_tx),
             step_divisions: 4,
             note_size: NoteSize::Quarter,
             default_velocity: 0.85,
@@ -196,149 +231,122 @@ impl MusicWorkshopApp {
             grid_context_target: GridContextTarget::None,
             drag_curve_handle: None,
             pending_delete_track: None,
-            tracks,
-            selected_track: 0,
-            new_drum_kind: DrumPadKind::FloorTom,
+            new_drum_kind: DrumPadKind::Kick,
             new_drum_pitch: 43,
+            melodic_key_map,
+            drum_key_map,
+            editing_shortcut: None,
             key_root_pitch: 60,
             chord_quality: ChordQuality::Major,
             chord_inversion: 0,
             progression_preset: ProgressionPreset::Pop1564,
             status_message: audio_status,
-            playing: false,
-            playhead_beat: 0.0,
-            last_frame_time: Instant::now(),
-            active_scheduled_notes: HashSet::new(),
             held_computer_pitches: HashSet::new(),
         }
     }
 
-    pub(super) fn drum_kind_for_pitch(&self, track_idx: usize, pitch: u8) -> DrumPadKind {
-        self.tracks
-            .get(track_idx)
-            .and_then(|t| t.drum_channels.iter().find(|c| c.pitch == pitch))
-            .map(|c| c.kind)
-            .unwrap_or(DrumPadKind::Kick)
+    pub(super) fn shortcut_for_pitch(&self, pitch: u8) -> Option<Key> {
+        self.drum_key_map.get(&pitch).copied().or_else(|| {
+            self.melodic_key_map
+                .iter()
+                .find(|(_, p)| *p == pitch)
+                .map(|(k, _)| *k)
+        })
     }
 
-    pub(super) fn beats_to_secs(&self, beats: f64) -> f32 {
-        ((beats.max(0.05) * 60.0) / self.bpm.max(1.0)) as f32
-    }
-
-    pub(super) fn total_beats(&self) -> f64 {
-        self.measure_sigs
-            .iter()
-            .map(|ts| ts.beats_in_measure())
-            .sum()
-    }
-
-    pub(super) fn measure_start_beats(&self) -> Vec<(usize, f64, f64, TimeSignature)> {
-        let mut out = Vec::with_capacity(self.measure_sigs.len());
-        let mut cursor = 0.0;
-        for (idx, &ts) in self.measure_sigs.iter().enumerate() {
-            let len = ts.beats_in_measure();
-            out.push((idx, cursor, cursor + len, ts));
-            cursor += len;
+    pub(super) fn set_shortcut_for_target(&mut self, target: ShortcutEditTarget, key: Key) {
+        match target {
+            ShortcutEditTarget::MelodicPitch(pitch) => {
+                self.melodic_key_map.retain(|(k, p)| *k != key && *p != pitch);
+                self.melodic_key_map.push((key, pitch));
+                self.status_message =
+                    format!("Mapped {} -> {}", key_short_label(key), note_name(pitch));
+            }
+            ShortcutEditTarget::DrumChannel(c_idx) => {
+                if let Some(ch) = self
+                    .session
+                    .tracks
+                    .get(self.session.selected_track)
+                    .and_then(|t| t.drum_channels.get(c_idx))
+                {
+                    let pitch = ch.pitch;
+                    self.drum_key_map.retain(|_, k| *k != key);
+                    self.drum_key_map.insert(pitch, key);
+                    self.status_message =
+                        format!("Mapped {} -> {}", key_short_label(key), ch.name);
+                }
+            }
         }
-        out
+        self.editing_shortcut = None;
     }
 
-    pub(super) fn is_track_audible(&self, track: &Track) -> bool {
-        if track.muted {
-            return false;
+    pub(super) fn trigger_live_note_on(
+        &mut self,
+        voice: VoiceKind,
+        drum_kind: DrumPadKind,
+        pitch: u8,
+    ) {
+        if let Some(sel) =
+            self.session
+                .trigger_live_note_on(voice, drum_kind, pitch, self.default_velocity)
+        {
+            self.selected_note = Some(sel);
         }
-        let any_solo = self.tracks.iter().any(|t| t.solo);
-        if any_solo {
-            track.solo
-        } else {
-            true
-        }
-    }
-
-    pub(super) fn trigger_live_note_on(&mut self, voice: VoiceKind, drum_kind: DrumPadKind, pitch: u8) {
-        let _ = self.audio_tx.send(AudioMsg::NoteOn {
-            voice,
-            drum_kind,
-            pitch,
-            velocity: self.default_velocity,
-            duration_secs: Some(0.35),
-            fade_in: 0.03,
-            fade_out: 0.25,
-            fade_curve: 1.0,
-        });
     }
 
     pub(super) fn trigger_live_note_off(&mut self, voice: VoiceKind, pitch: u8) {
-        let _ = self.audio_tx.send(AudioMsg::NoteOff { voice, pitch });
+        self.session.trigger_live_note_off(voice, pitch);
     }
 
     pub(super) fn delete_selected_note(&mut self) {
         let Some((t_idx, n_idx)) = self.selected_note else {
             return;
         };
-        if let Some(track) = self.tracks.get_mut(t_idx) {
+        if let Some(track) = self.session.tracks.get_mut(t_idx) {
             if n_idx < track.notes.len() {
-                let removed_pitch = track.notes[n_idx].pitch;
-                track.notes.remove(n_idx);
-                self.active_scheduled_notes.clear();
+                let removed = track.notes.remove(n_idx);
+                self.session
+                    .transport
+                    .recording_notes
+                    .retain(|_, (rt, rp, rstart)| {
+                        !(*rt == t_idx
+                            && *rp == removed.pitch
+                            && (removed.start_beat - *rstart).abs() < 1e-6)
+                    });
+                self.session.transport.active_scheduled_notes.clear();
                 self.selected_note = None;
                 self.grid_context_target = GridContextTarget::None;
-                self.status_message = format!("Deleted {}", note_name(removed_pitch));
+                self.status_message = format!("Deleted {}", note_name(removed.pitch));
             }
         }
     }
 
-    pub(super) fn toggle_play(&mut self) {
-        self.playing = !self.playing;
-        if !self.playing {
-            let _ = self.audio_tx.send(AudioMsg::AllOff);
-            self.active_scheduled_notes.clear();
-        }
-        self.last_frame_time = Instant::now();
-    }
-
     fn handle_computer_keyboard(&mut self, ctx: &egui::Context) {
         let active_voice = self
+            .session
             .tracks
-            .get(self.selected_track)
+            .get(self.session.selected_track)
             .map(|t| t.voice)
             .unwrap_or(VoiceKind::Piano);
 
         let mappings: Vec<(Key, u8)> = if active_voice.is_drum() {
-            self.tracks
-                .get(self.selected_track)
+            self.session
+                .tracks
+                .get(self.session.selected_track)
                 .map(|t| {
-                    let keys = [
-                        Key::Num1,
-                        Key::Num2,
-                        Key::Num3,
-                        Key::Num4,
-                        Key::Num5,
-                        Key::Num6,
-                    ];
                     t.drum_channels
                         .iter()
-                        .zip(keys.iter())
-                        .map(|(ch, &k)| (k, ch.pitch))
+                        .filter_map(|ch| {
+                            self.drum_key_map
+                                .get(&ch.pitch)
+                                .copied()
+                                .map(|k| (k, ch.pitch))
+                        })
                         .collect()
                 })
                 .unwrap_or_default()
         } else {
-            vec![
-                (Key::A, 60),
-                (Key::W, 61),
-                (Key::S, 62),
-                (Key::E, 63),
-                (Key::D, 64),
-                (Key::F, 65),
-                (Key::T, 66),
-                (Key::G, 67),
-                (Key::Y, 68),
-                (Key::H, 69),
-                (Key::U, 70),
-                (Key::J, 71),
-                (Key::K, 72),
-            ]
+            self.melodic_key_map.clone()
         };
 
         let mut currently_down = HashSet::new();
@@ -348,9 +356,11 @@ impl MusicWorkshopApp {
         let mut place_toggled = false;
 
         ctx.input(|i| {
-            for (key, pitch) in &mappings {
-                if i.key_down(*key) {
-                    currently_down.insert(*pitch);
+            if self.editing_shortcut.is_none() {
+                for (key, pitch) in &mappings {
+                    if i.key_down(*key) {
+                        currently_down.insert(*pitch);
+                    }
                 }
             }
             delete_pressed = i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete);
@@ -363,7 +373,7 @@ impl MusicWorkshopApp {
             self.delete_selected_note();
         }
         if space_pressed {
-            self.toggle_play();
+            self.session.play_or_pause();
         }
         if snap_toggled {
             self.snap_to_grid = !self.snap_to_grid;
@@ -393,7 +403,7 @@ impl MusicWorkshopApp {
             .collect();
 
         for pitch in newly_pressed {
-            let dk = self.drum_kind_for_pitch(self.selected_track, pitch);
+            let dk = self.session.drum_kind_for_pitch(self.session.selected_track, pitch);
             self.trigger_live_note_on(active_voice, dk, pitch);
         }
         for pitch in released {
@@ -402,84 +412,14 @@ impl MusicWorkshopApp {
 
         self.held_computer_pitches = currently_down;
     }
-
-    fn advance_transport(&mut self, ctx: &egui::Context) {
-        let now = Instant::now();
-        let elapsed_secs = now.duration_since(self.last_frame_time).as_secs_f64();
-        self.last_frame_time = now;
-
-        if !self.playing {
-            return;
-        }
-
-        ctx.request_repaint();
-
-        let beats_per_sec = self.bpm / 60.0;
-        let prev_beat = self.playhead_beat;
-        let mut next_beat = prev_beat + elapsed_secs * beats_per_sec;
-        let total = self.total_beats().max(1.0);
-
-        let mut wrapped = false;
-        if next_beat >= total {
-            next_beat %= total;
-            wrapped = true;
-        }
-
-        let audible_flags: Vec<bool> = self.tracks.iter().map(|t| self.is_track_audible(t)).collect();
-        let mut scheduled_msgs: Vec<AudioMsg> = Vec::new();
-
-        for (t_idx, track) in self.tracks.iter().enumerate() {
-            if !audible_flags[t_idx] {
-                continue;
-            }
-            for (n_idx, note) in track.notes.iter().enumerate() {
-                let start = note.start_beat;
-                let end = note.start_beat + note.duration;
-
-                let hit_now = if !wrapped {
-                    prev_beat <= start && next_beat > start
-                } else {
-                    (prev_beat <= start && start < total) || (0.0 <= start && next_beat > start)
-                };
-
-                if hit_now && !self.active_scheduled_notes.contains(&(t_idx, n_idx)) {
-                    let dk = self.drum_kind_for_pitch(t_idx, note.pitch);
-                    scheduled_msgs.push(AudioMsg::NoteOn {
-                        voice: track.voice,
-                        drum_kind: dk,
-                        pitch: note.pitch,
-                        velocity: note.velocity,
-                        duration_secs: Some(self.beats_to_secs(note.duration)),
-                        fade_in: note.fade_in,
-                        fade_out: note.fade_out,
-                        fade_curve: note.fade_curve,
-                    });
-                    self.active_scheduled_notes.insert((t_idx, n_idx));
-                }
-
-                let past_end = next_beat >= end || (wrapped && start < end && next_beat < start);
-                if self.active_scheduled_notes.contains(&(t_idx, n_idx)) && past_end {
-                    scheduled_msgs.push(AudioMsg::NoteOff {
-                        voice: track.voice,
-                        pitch: note.pitch,
-                    });
-                    self.active_scheduled_notes.remove(&(t_idx, n_idx));
-                }
-            }
-        }
-
-        for msg in scheduled_msgs {
-            let _ = self.audio_tx.send(msg);
-        }
-
-        self.playhead_beat = next_beat;
-    }
 }
 
 impl eframe::App for MusicWorkshopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_computer_keyboard(ctx);
-        self.advance_transport(ctx);
+        if self.session.advance_transport() {
+            ctx.request_repaint();
+        }
 
         let top_resp = egui::TopBottomPanel::top("top_transport").show(ctx, |ui| {
             self.draw_top_bar(ui);
@@ -495,8 +435,8 @@ impl eframe::App for MusicWorkshopApp {
 
         let bottom_resp = egui::TopBottomPanel::bottom("live_player_panel")
             .resizable(true)
-            .default_height(190.0)
-            .height_range(80.0..=440.0)
+            .default_height(210.0)
+            .height_range(95.0..=460.0)
             .show(ctx, |ui| {
                 self.draw_live_player(ui);
             });

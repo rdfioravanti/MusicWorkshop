@@ -1,6 +1,7 @@
 mod audio;
 mod midi_export;
 mod music;
+mod session;
 mod ui;
 
 use std::sync::mpsc;

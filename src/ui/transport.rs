@@ -1,14 +1,16 @@
 use eframe::egui;
 
-use crate::audio::AudioMsg;
 use crate::midi_export::export_standard_midi;
-use crate::music::{add_unique_note, chord_pitches, note_name, ChordQuality, DrumPadKind, NoteEvent, ProgressionPreset, TimeSignature};
+use crate::music::{
+    add_unique_note, chord_pitches, note_name, ChordQuality, DrumPadKind, NoteEvent,
+    ProgressionPreset, TimeSignature,
+};
 
 use super::{MusicWorkshopApp, NoteSize};
 
 impl MusicWorkshopApp {
     pub(super) fn add_measure(&mut self) {
-        let idx = self.measure_sigs.len();
+        let idx = self.session.measure_sigs.len();
         self.insert_measure_after(idx.saturating_sub(1));
     }
 
@@ -16,19 +18,20 @@ impl MusicWorkshopApp {
         if delta_beats.abs() < 1e-9 {
             return;
         }
-        for track in &mut self.tracks {
+        for track in &mut self.session.tracks {
             for note in &mut track.notes {
                 if note.start_beat >= from_beat - 1e-9 {
                     note.start_beat = (note.start_beat + delta_beats).max(0.0);
                 }
             }
         }
-        self.active_scheduled_notes.clear();
+        self.session.transport.active_scheduled_notes.clear();
     }
 
     pub(super) fn insert_measure_before(&mut self, idx: usize) {
-        let at = idx.min(self.measure_sigs.len());
+        let at = idx.min(self.session.measure_sigs.len());
         let ts = self
+            .session
             .measure_sigs
             .get(at)
             .copied()
@@ -37,6 +40,7 @@ impl MusicWorkshopApp {
                 denominator: 4,
             });
         let insert_start_beat: f64 = self
+            .session
             .measure_sigs
             .iter()
             .take(at)
@@ -44,9 +48,9 @@ impl MusicWorkshopApp {
             .sum();
         let inserted_beats = ts.beats_in_measure();
 
-        self.measure_sigs.insert(at, ts);
+        self.session.measure_sigs.insert(at, ts);
         self.shift_notes_from_beat(insert_start_beat, inserted_beats);
-        self.selected_measure = at;
+        self.session.selected_measure = at;
         self.status_message = format!(
             "Inserted Measure {} ({}/{})",
             at + 1,
@@ -56,20 +60,22 @@ impl MusicWorkshopApp {
     }
 
     pub(super) fn insert_measure_after(&mut self, idx: usize) {
-        let at = if self.measure_sigs.is_empty() {
+        let at = if self.session.measure_sigs.is_empty() {
             0
         } else {
-            (idx + 1).min(self.measure_sigs.len())
+            (idx + 1).min(self.session.measure_sigs.len())
         };
         let ts = self
+            .session
             .measure_sigs
-            .get(idx.min(self.measure_sigs.len().saturating_sub(1)))
+            .get(idx.min(self.session.measure_sigs.len().saturating_sub(1)))
             .copied()
             .unwrap_or(TimeSignature {
                 numerator: 4,
                 denominator: 4,
             });
         let insert_start_beat: f64 = self
+            .session
             .measure_sigs
             .iter()
             .take(at)
@@ -77,9 +83,9 @@ impl MusicWorkshopApp {
             .sum();
         let inserted_beats = ts.beats_in_measure();
 
-        self.measure_sigs.insert(at, ts);
+        self.session.measure_sigs.insert(at, ts);
         self.shift_notes_from_beat(insert_start_beat, inserted_beats);
-        self.selected_measure = at;
+        self.session.selected_measure = at;
         self.status_message = format!(
             "Inserted Measure {} ({}/{})",
             at + 1,
@@ -89,12 +95,15 @@ impl MusicWorkshopApp {
     }
 
     pub(super) fn delete_measure(&mut self, idx: usize) {
-        if self.measure_sigs.len() <= 1 || idx >= self.measure_sigs.len() {
+        if self.session.measure_sigs.len() <= 1 || idx >= self.session.measure_sigs.len() {
             self.status_message = "At least one measure must remain".into();
             return;
         }
-        self.measure_sigs.remove(idx);
-        self.selected_measure = self.selected_measure.min(self.measure_sigs.len() - 1);
+        self.session.measure_sigs.remove(idx);
+        self.session.selected_measure = self
+            .session
+            .selected_measure
+            .min(self.session.measure_sigs.len() - 1);
         self.status_message = format!("Deleted Measure {}", idx + 1);
     }
 
@@ -105,7 +114,12 @@ impl MusicWorkshopApp {
         start_beat: f64,
         duration: f64,
     ) {
-        let Some(voice) = self.tracks.get(self.selected_track).map(|t| t.voice) else {
+        let Some(voice) = self
+            .session
+            .tracks
+            .get(self.session.selected_track)
+            .map(|t| t.voice)
+        else {
             return;
         };
         if voice.is_drum() {
@@ -115,7 +129,7 @@ impl MusicWorkshopApp {
 
         let pitches = chord_pitches(root_pitch, quality, self.chord_inversion);
         let vel = self.default_velocity;
-        if let Some(track) = self.tracks.get_mut(self.selected_track) {
+        if let Some(track) = self.session.tracks.get_mut(self.session.selected_track) {
             for &pitch in &pitches {
                 add_unique_note(
                     &mut track.notes,
@@ -136,7 +150,12 @@ impl MusicWorkshopApp {
     }
 
     fn stamp_progression(&mut self) {
-        let Some(voice) = self.tracks.get(self.selected_track).map(|t| t.voice) else {
+        let Some(voice) = self
+            .session
+            .tracks
+            .get(self.session.selected_track)
+            .map(|t| t.voice)
+        else {
             return;
         };
         if voice.is_drum() {
@@ -144,13 +163,16 @@ impl MusicWorkshopApp {
             return;
         }
 
-        let measures = self.measure_start_beats();
-        let start_m = self.selected_measure.min(measures.len().saturating_sub(1));
+        let measures = self.session.measure_start_beats();
+        let start_m = self
+            .session
+            .selected_measure
+            .min(measures.len().saturating_sub(1));
         let steps = self.progression_preset.steps();
         let vel = self.default_velocity;
 
         let mut preview_pitches = Vec::new();
-        if let Some(track) = self.tracks.get_mut(self.selected_track) {
+        if let Some(track) = self.session.tracks.get_mut(self.session.selected_track) {
             for (offset_idx, &(semitone, quality)) in steps.iter().enumerate() {
                 let m_idx = start_m + offset_idx;
                 if let Some((_, m_start, m_end, _)) = measures.get(m_idx) {
@@ -191,8 +213,13 @@ impl MusicWorkshopApp {
             return;
         };
 
-        let measures = self.measure_start_beats();
-        match export_standard_midi(&path, self.bpm, &measures, &self.tracks) {
+        let measures = self.session.measure_start_beats();
+        match export_standard_midi(
+            &path,
+            self.session.transport.bpm,
+            &measures,
+            &self.session.tracks,
+        ) {
             Ok(()) => {
                 let display_name = path
                     .file_name()
@@ -206,35 +233,60 @@ impl MusicWorkshopApp {
 
     pub(super) fn draw_top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            let play_label = if self.playing {
-                "Stop (Space)"
+            let play_pause_label = if self.session.transport.playing {
+                "Pause (Space)"
             } else {
                 "Play (Space)"
             };
-            if ui.button(play_label).clicked() {
-                self.toggle_play();
+            if ui.button(play_pause_label).clicked() {
+                self.session.play_or_pause();
             }
 
-            if ui.button("Rewind").clicked() {
-                self.playhead_beat = 0.0;
-                self.active_scheduled_notes.clear();
-                let _ = self.audio_tx.send(AudioMsg::AllOff);
+            if ui.button("Stop").clicked() {
+                self.session.stop_transport();
             }
+
+            let rec_clicked = ui
+                .toggle_value(&mut self.session.transport.recording, "Record")
+                .clicked();
+            if rec_clicked {
+                self.status_message = if self.session.transport.recording {
+                    "Recording live notes at playhead until release".into()
+                } else {
+                    self.session.transport.recording_notes.clear();
+                    "Recording off".into()
+                };
+            }
+
+            let max_beats = self.session.total_beats().max(1.0);
+            let mut scrub_beat = self.session.transport.playhead_beat;
+            ui.label("Scrub:");
+            if ui
+                .add(
+                    egui::Slider::new(&mut scrub_beat, 0.0..=max_beats)
+                        .step_by(0.05)
+                        .show_value(false),
+                )
+                .changed()
+            {
+                self.session.scrub_playhead_to(scrub_beat);
+            }
+            ui.label(format!("{:.2}b", self.session.transport.playhead_beat));
 
             ui.separator();
 
             ui.label("BPM:");
             ui.add(
-                egui::DragValue::new(&mut self.bpm)
+                egui::DragValue::new(&mut self.session.transport.bpm)
                     .range(40.0..=240.0)
                     .speed(0.5),
             );
 
             ui.separator();
 
-            let max_m = self.measure_sigs.len().saturating_sub(1);
-            self.selected_measure = self.selected_measure.min(max_m);
-            let cur_m = self.selected_measure;
+            let max_m = self.session.measure_sigs.len().saturating_sub(1);
+            self.session.selected_measure = self.session.selected_measure.min(max_m);
+            let cur_m = self.session.selected_measure;
 
             if ui.button("+ Left").clicked() {
                 self.insert_measure_before(cur_m);
@@ -245,16 +297,18 @@ impl MusicWorkshopApp {
             if ui.button("+ Add Measure").clicked() {
                 self.add_measure();
             }
-            if self.measure_sigs.len() > 1 && ui.button("Del Measure").clicked() {
+            if self.session.measure_sigs.len() > 1 && ui.button("Del Measure").clicked() {
                 self.delete_measure(cur_m);
             }
 
-            let max_m_after = self.measure_sigs.len().saturating_sub(1);
-            self.selected_measure = self.selected_measure.min(max_m_after);
+            let max_m_after = self.session.measure_sigs.len().saturating_sub(1);
+            self.session.selected_measure = self.session.selected_measure.min(max_m_after);
             ui.label("Measure:");
-            ui.add(egui::DragValue::new(&mut self.selected_measure).range(0..=max_m_after));
+            ui.add(
+                egui::DragValue::new(&mut self.session.selected_measure).range(0..=max_m_after),
+            );
 
-            if let Some(ts) = self.measure_sigs.get_mut(self.selected_measure) {
+            if let Some(ts) = self.session.measure_sigs.get_mut(self.session.selected_measure) {
                 ui.label("Time Sig:");
                 ui.add(egui::DragValue::new(&mut ts.numerator).range(1..=32));
                 ui.label("/");
@@ -291,8 +345,6 @@ impl MusicWorkshopApp {
 
             ui.label("Vel:");
             ui.add(egui::Slider::new(&mut self.default_velocity, 0.1..=1.0).show_value(false));
-
-            ui.label(format!("Playhead: {:.2}b", self.playhead_beat));
         });
 
         ui.separator();
@@ -319,7 +371,7 @@ impl MusicWorkshopApp {
             ui.add(egui::DragValue::new(&mut self.chord_inversion).range(0..=2));
 
             if ui.button("Stamp Chord").clicked() {
-                let beat = self.playhead_beat;
+                let beat = self.session.transport.playhead_beat;
                 self.stamp_chord(
                     self.key_root_pitch,
                     self.chord_quality,
