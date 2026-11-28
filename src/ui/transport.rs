@@ -261,14 +261,12 @@ impl MusicWorkshopApp {
             let max_beats = self.session.total_beats().max(1.0);
             let mut scrub_beat = self.session.transport.playhead_beat;
             ui.label("Scrub:");
-            if ui
-                .add(
-                    egui::Slider::new(&mut scrub_beat, 0.0..=max_beats)
-                        .step_by(0.05)
-                        .show_value(false),
-                )
-                .changed()
-            {
+            let slider_resp = ui.add(
+                egui::Slider::new(&mut scrub_beat, 0.0..=max_beats)
+                    .step_by(0.05)
+                    .show_value(false),
+            );
+            if slider_resp.dragged() || (slider_resp.changed() && !self.session.transport.playing) {
                 self.session.scrub_playhead_to(scrub_beat);
             }
             ui.label(format!("{:.2}b", self.session.transport.playhead_beat));

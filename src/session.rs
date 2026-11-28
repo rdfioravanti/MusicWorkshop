@@ -114,10 +114,16 @@ impl SessionState {
     }
 
     pub fn total_beats(&self) -> f64 {
-        self.measure_sigs
+        let sum: f64 = self
+            .measure_sigs
             .iter()
             .map(|ts| ts.beats_in_measure())
-            .sum()
+            .sum();
+        if sum > 0.0 {
+            sum
+        } else {
+            16.0
+        }
     }
 
     pub fn measure_start_beats(&self) -> Vec<(usize, f64, f64, TimeSignature)> {
@@ -238,6 +244,7 @@ impl SessionState {
     pub fn scrub_playhead_to(&mut self, beat: f64) {
         let max_b = self.total_beats().max(0.0);
         self.transport.playhead_beat = beat.clamp(0.0, max_b);
+        self.transport.last_frame_time = Instant::now();
         self.transport.active_scheduled_notes.clear();
         self.expand_active_recorded_notes();
     }
@@ -276,7 +283,12 @@ impl SessionState {
             return false;
         }
 
-        let beats_per_sec = self.transport.bpm / 60.0;
+        let bpm = if self.transport.bpm.is_finite() && self.transport.bpm > 0.0 {
+            self.transport.bpm
+        } else {
+            120.0
+        };
+        let beats_per_sec = bpm / 60.0;
         let prev_beat = self.transport.playhead_beat;
         let mut next_beat = prev_beat + elapsed_secs * beats_per_sec;
         let total = self.total_beats().max(1.0);

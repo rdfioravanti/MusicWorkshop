@@ -229,15 +229,22 @@ impl MusicWorkshopApp {
                     self.drag_resize = None;
                 }
 
-                if response.dragged() && self.drag_resize.is_none() {
+                let is_header_drag = response.dragged()
+                    && self.drag_resize.is_none()
+                    && response
+                        .hover_pos()
+                        .or_else(|| response.interact_pointer_pos())
+                        .is_some_and(|pos| {
+                            pos.y >= outer_rect.top() && pos.y <= outer_rect.top() + header_h
+                        });
+
+                if is_header_drag {
                     if let Some(pos) =
                         response.hover_pos().or_else(|| response.interact_pointer_pos())
                     {
-                        if pos.y >= outer_rect.top() && pos.y <= outer_rect.top() + header_h {
-                            let beat = (((pos.x - grid_rect.left()) as f64) / beat_width as f64)
-                                .max(0.0);
-                            scrubbed_beat = Some(beat);
-                        }
+                        let beat = (((pos.x - grid_rect.left()) as f64) / beat_width as f64)
+                            .max(0.0);
+                        scrubbed_beat = Some(beat);
                     }
                 }
 
@@ -375,7 +382,7 @@ impl MusicWorkshopApp {
                     }
                 });
 
-                if response.clicked() && !response.dragged() && self.drag_resize.is_none() {
+                if response.clicked() && self.drag_resize.is_none() && scrubbed_beat.is_none() {
                     self.grid_context_target = GridContextTarget::None;
                     if let Some(pos) = response.interact_pointer_pos() {
                         if pos.y >= outer_rect.top() && pos.y <= outer_rect.top() + header_h {
@@ -586,9 +593,7 @@ impl MusicWorkshopApp {
 
         if let Some(beat) = scrubbed_beat {
             self.session.scrub_playhead_to(beat);
-        }
-
-        if let Some(m_idx) = clicked_measure {
+        } else if let Some(m_idx) = clicked_measure {
             self.session.selected_measure = m_idx;
             if let Some((_, m_start, _, _)) = measures.get(m_idx) {
                 self.session.scrub_playhead_to(*m_start);
